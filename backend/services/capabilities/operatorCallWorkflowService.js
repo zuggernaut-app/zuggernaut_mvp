@@ -11,6 +11,13 @@ const {
 const { normalizeStartUrl } = require('../scraper/staticScraper');
 const { validateHttpUrl } = require('../../lib/validation');
 const { SCRAPE_TERMINAL_STATUSES } = require('../../constants/onboarding');
+const {
+  appendBusinessFactVersion,
+  snapshotFromBusinessContextDoc,
+} = require('./businessFactVersionService');
+const { isValidPhone, isValidEmail } = require('../../lib/validation');
+const { parseInternationalPhone } = require('../scraper/phoneUtils');
+const businessContextAdsReadinessService = require('./businessContextAdsReadinessService');
 
 const BusinessContext = mongoose.model('BusinessContext');
 const ScrapeRun = mongoose.model('ScrapeRun');
@@ -232,6 +239,12 @@ async function getOperatorCallContext(businessId) {
     operatorCallWorkflow: wf,
     signupScrape: scrape,
     callsAllowed: callsAllowedForBusiness(doc),
+    contactMethods: doc.contactMethods ?? null,
+    businessHours: typeof wf.call?.businessHours === 'string' ? wf.call.businessHours : '',
+    typicalOrderValue:
+      typeof wf.confirmationFactSnapshot?.typicalOrderValue === 'number'
+        ? wf.confirmationFactSnapshot.typicalOrderValue
+        : null,
   };
 }
 
@@ -240,6 +253,138 @@ function markStepSaved(wf, stepKey) {
     wf.stepSavedAt = {};
   }
   wf.stepSavedAt[stepKey] = new Date().toISOString();
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function parseOrderValueHintCap(raw) {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  const s = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
+  if (!s) {
+    return null;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+const SETUP_CALL_HANDOFF_ADS_CODE = 'ADS_READINESS_MISSING_SETUP_CALL_HANDOFF';
+
+/**
+ * @param {object | null | undefined} businessContext
+ * @returns {Array<{ code: string, field: string, message: string }>}
+ */
+function validateSetupCallHandoffSync(businessContext) {
+  const bc = businessContext ?? {};
+  const issues = [];
+  if (!bc.setupCallConfirmedAt) {
+    issues.push({
+      code: SETUP_CALL_HANDOFF_ADS_CODE,
+      field: 'setupCallConfirmedAt',
+      message: 'Setup call confirmation is required before Google Ads setup can start.',
+    });
+  }
+  const versions = Array.isArray(bc.factVersions) ? bc.factVersions : [];
+  const hasSetupCallConfirmedFact = versions.some(
+    (row) => row && row.source === 'setup_call_confirmed',
+  );
+  if (!hasSetupCallConfirmedFact) {
+    issues.push({
+      code: SETUP_CALL_HANDOFF_ADS_CODE,
+      field: 'factVersions',
+      message: 'A setup call confirmed fact version is required before Google Ads setup can start.',
+    });
+  }
+  return issues;
+}
+
+/**
+ * @param {string} raw
+ * @param {string | null | undefined} countryCode
+ */
+function normalizeOperatorPhone(raw, countryCode) {
+  const country = String(countryCode ?? 'US').slice(0, 2).toUpperCase();
+  const parsed = parseInternationalPhone(String(raw).trim(), country);
+  return parsed?.e164 ?? null;
+}
+
+/**
+ * @param {object | null | undefined} contactMethods
+ * @param {'phones' | 'emails'} kind
+ * @param {string} value
+ */
+function setCanonicalContactValue(contactMethods, kind, value) {
+  const next = { ...(contactMethods ?? {}) };
+  next[kind] = [value];
+  if (kind === 'phones' && next.phone) delete next.phone;
+  if (kind === 'emails' && next.email) delete next.email;
+  return next;
+}
+
+const SETUP_CALL_REQUIRED_OPERATOR_SOURCES = [
+  'services',
+  'whoBuysToday',
+  'serviceAreas',
+  'orderValueHint',
+  'howBuyersContact',
+];
+
+const FACT_CHECK_FIELDS = [
+  'businessName',
+  'websiteUrl',
+  'phone',
+  'email',
+  'services',
+  'whoBuysToday',
+  'serviceAreas',
+  'orderValueHint',
+  'howBuyersContact',
+  'businessCountry',
+];
+
+/**
+ * @param {string | null | undefined} hours
+ * @returns {string}
+ */
+function normalizeBusinessHoursForSnapshot(hours) {
+  const s = typeof hours === 'string' ? hours : '';
+  const trimmed = s.trim();
+  return trimmed ? trimmed : '';
+}
+
+/**
+ * @param {object} wf
+ * @param {string} hours — blank allowed (saved as empty string)
+ */
+function writeCallPlanFromBusinessHours(wf, hours) {
+  const trimmed = typeof hours === 'string' ? hours.trim() : '';
+  if (!trimmed) {
+    wf.callPlan = { flags: ['missing_hours'] };
+    return;
+  }
+  wf.callPlan = { flags: [], schedule: trimmed };
+}
+
+/**
+ * @param {import('mongoose').Document} doc
+ * @param {object} wf
+ * @param {{ businessHours: string, typicalOrderValue: number | null | undefined }} facts
+ */
+function writeConfirmationFactSnapshot(doc, wf, facts) {
+  const hours = normalizeBusinessHoursForSnapshot(facts.businessHours);
+  const typicalOrderValue =
+    facts.typicalOrderValue === undefined
+      ? wf.confirmationFactSnapshot?.typicalOrderValue ?? null
+      : facts.typicalOrderValue;
+  wf.confirmationFactSnapshot = {
+    ...snapshotFromBusinessContextDoc(doc),
+    businessHours: hours,
+    typicalOrderValue: typicalOrderValue ?? null,
+  };
+  writeCallPlanFromBusinessHours(wf, hours);
 }
 
 /**
@@ -362,12 +507,42 @@ async function saveCallBusinessAnswers(businessId, body) {
   setIfString('whoBuysToday', 'whoBuysToday');
   setIfString('howBuyersContact', 'howBuyersContact');
   const wf = getWorkflow(doc);
+  const hoursFromBody =
+    body.businessHours === undefined || body.businessHours === null
+      ? undefined
+      : typeof body.businessHours === 'string'
+        ? body.businessHours
+        : String(body.businessHours);
+  if (hoursFromBody !== undefined) {
+    wf.call = { ...wf.call, businessHours: hoursFromBody };
+  }
+  const savedHours =
+    typeof wf.call?.businessHours === 'string' ? wf.call.businessHours : '';
+  /** @type {number | null | undefined} */
+  let typicalOrderValue;
   if (body.orderValueUnknown === true) {
     doc.orderValueHint = '';
     wf.needsOperatorFollowUp = true;
-  } else {
-    setIfString('orderValueHint', 'orderValueHint');
+    typicalOrderValue = null;
+  } else if (body.orderValueHint !== undefined && body.orderValueHint !== null) {
+    const hintText =
+      typeof body.orderValueHint === 'string'
+        ? body.orderValueHint
+        : String(body.orderValueHint);
+    const trimmedHint = hintText.trim();
+    if (trimmedHint) {
+      doc.orderValueHint = trimmedHint;
+    }
+    const cap = parseOrderValueHintCap(body.orderValueHint);
+    typicalOrderValue = cap;
+    if (cap !== null) {
+      doc.orderValueHint = String(cap);
+    }
   }
+  writeConfirmationFactSnapshot(doc, wf, {
+    businessHours: savedHours,
+    typicalOrderValue,
+  });
   markStepSaved(wf, 'call_business_answers');
   setOperatorCallWorkflow(doc, wf);
   await doc.save();
@@ -711,6 +886,168 @@ async function clearOperatorFollowUp(businessId, note) {
   return getOperatorCallContext(businessId);
 }
 
+/**
+ * Record setup-call confirmation (separate from operator call script finish).
+ *
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {object} body
+ */
+async function recordSetupCallConfirmation(businessId, body) {
+  const doc = await loadBusinessForOperator(businessId);
+  const sources = { ...(doc.intakeFieldSources ?? {}) };
+
+  for (const field of SETUP_CALL_REQUIRED_OPERATOR_SOURCES) {
+    if (sources[field] !== 'operator') {
+      throw new OperatorCallWorkflowError(
+        'All five answers must be operator-reviewed before recording the confirmation call.',
+        'validation_error',
+      );
+    }
+  }
+
+  if (body.phone != null && String(body.phone).trim()) {
+    if (!isValidPhone(String(body.phone))) {
+      throw new OperatorCallWorkflowError('Invalid phone format.', 'validation_error');
+    }
+    const normalized = normalizeOperatorPhone(String(body.phone), doc.businessCountry);
+    if (!normalized) {
+      throw new OperatorCallWorkflowError('Invalid phone format.', 'validation_error');
+    }
+    doc.contactMethods = setCanonicalContactValue(doc.contactMethods, 'phones', normalized);
+    sources.phone = 'operator';
+  }
+
+  if (body.email != null && String(body.email).trim()) {
+    if (!isValidEmail(String(body.email))) {
+      throw new OperatorCallWorkflowError('Invalid email format.', 'validation_error');
+    }
+    doc.contactMethods = setCanonicalContactValue(
+      doc.contactMethods,
+      'emails',
+      String(body.email).trim(),
+    );
+    sources.email = 'operator';
+  }
+
+  if (body.orderValueHint !== undefined && body.orderValueHint !== null) {
+    const hintText =
+      typeof body.orderValueHint === 'string'
+        ? body.orderValueHint
+        : String(body.orderValueHint);
+    const trimmedHint = hintText.trim();
+    if (trimmedHint) {
+      doc.orderValueHint = trimmedHint;
+    }
+    const cap = parseOrderValueHintCap(body.orderValueHint);
+    if (cap !== null) {
+      doc.orderValueHint = String(cap);
+    }
+    sources.orderValueHint = 'operator';
+  }
+
+  if (Array.isArray(body.confirmedFields)) {
+    for (const field of body.confirmedFields) {
+      if (FACT_CHECK_FIELDS.includes(field)) {
+        sources[field] = sources[field] ?? 'operator';
+      }
+    }
+  }
+
+  doc.intakeFieldSources = sources;
+
+  const wf = getWorkflow(doc);
+  const cap =
+    body.orderValueHint !== undefined && body.orderValueHint !== null
+      ? parseOrderValueHintCap(body.orderValueHint)
+      : parseOrderValueHintCap(doc.orderValueHint);
+  if (wf.confirmationFactSnapshot && typeof wf.confirmationFactSnapshot === 'object') {
+    wf.confirmationFactSnapshot = {
+      ...wf.confirmationFactSnapshot,
+      typicalOrderValue: cap,
+    };
+    setOperatorCallWorkflow(doc, wf);
+  }
+
+  const setupCallConfirmedAt = new Date();
+
+  const liveSet = {
+    businessName: doc.businessName,
+    websiteUrl: doc.websiteUrl,
+    services: doc.services,
+    serviceAreas: doc.serviceAreas,
+    whoBuysToday: doc.whoBuysToday,
+    orderValueHint: doc.orderValueHint,
+    howBuyersContact: doc.howBuyersContact,
+    contactMethods: doc.contactMethods,
+    intakeFieldSources: sources,
+    businessCountry: doc.businessCountry,
+  };
+
+  const updated = await appendBusinessFactVersion(
+    { businessId: doc.businessId },
+    'setup_call_confirmed',
+    liveSet,
+    snapshotFromBusinessContextDoc(doc),
+    { setupCallConfirmedAt },
+  );
+
+  const saved = updated ?? doc;
+  return {
+    businessId: saved.businessId.toString(),
+    setupCallConfirmedAt: saved.setupCallConfirmedAt ?? setupCallConfirmedAt,
+  };
+}
+
+function validateBusinessContextAdsReadinessSync(businessContext) {
+  const handoff = validateSetupCallHandoffSync(businessContext);
+  if (handoff.length > 0) {
+    return { ok: false, issues: handoff };
+  }
+  return businessContextAdsReadinessService.validateBusinessContextAdsReadinessSync(
+    businessContext,
+  );
+}
+
+async function validateBusinessContextAdsReadiness(businessContext) {
+  const handoff = validateSetupCallHandoffSync(businessContext);
+  if (handoff.length > 0) {
+    return { ok: false, issues: handoff };
+  }
+  return businessContextAdsReadinessService.validateBusinessContextAdsReadiness(businessContext);
+}
+
+let adsReadinessHandoffGateInstalled = false;
+
+function installAdsReadinessSetupCallHandoffGate() {
+  if (adsReadinessHandoffGateInstalled) return;
+  adsReadinessHandoffGateInstalled = true;
+
+  const baseSync = businessContextAdsReadinessService.validateBusinessContextAdsReadinessSync;
+  const baseAsync = businessContextAdsReadinessService.validateBusinessContextAdsReadiness;
+
+  businessContextAdsReadinessService.validateBusinessContextAdsReadinessSync = function patchedSync(
+    businessContext,
+  ) {
+    const handoff = validateSetupCallHandoffSync(businessContext);
+    if (handoff.length > 0) {
+      return { ok: false, issues: handoff };
+    }
+    return baseSync(businessContext);
+  };
+
+  businessContextAdsReadinessService.validateBusinessContextAdsReadiness = async function patchedAsync(
+    businessContext,
+  ) {
+    const handoff = validateSetupCallHandoffSync(businessContext);
+    if (handoff.length > 0) {
+      return { ok: false, issues: handoff };
+    }
+    return baseAsync(businessContext);
+  };
+}
+
+installAdsReadinessSetupCallHandoffGate();
+
 module.exports = {
   OperatorCallWorkflowError,
   resolveOperatorListStatus,
@@ -732,4 +1069,10 @@ module.exports = {
   saveAfterTestLeadPassed,
   tryMarkFinished,
   clearOperatorFollowUp,
+  parseOrderValueHintCap,
+  recordSetupCallConfirmation,
+  validateSetupCallHandoffSync,
+  validateBusinessContextAdsReadiness,
+  validateBusinessContextAdsReadinessSync,
+  installAdsReadinessSetupCallHandoffGate,
 };

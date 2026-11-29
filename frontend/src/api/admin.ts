@@ -18,6 +18,9 @@ export type AdminBusinessDto = {
   confirmedAt: string | null
   updatedAt: string
   operatorListStatus: string
+  operatorCallWorkflow: Record<string, unknown>
+  websiteUrl: string | null
+  goals: { primary?: string } | null
 }
 
 export type AdminSetupRunDto = {

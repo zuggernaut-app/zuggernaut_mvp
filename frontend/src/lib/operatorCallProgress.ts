@@ -14,6 +14,23 @@ export type CallStep = (typeof CALL_STEPS)[number]
 
 export type OperatorPhase = 'before' | 'call' | 'after' | 'success'
 
+export const CALL_STEP_LABELS: Record<CallStep, string> = {
+  account_settings: 'account settings',
+  business_answers: 'business answers',
+  website: 'website',
+  goal_choice: 'goal choice',
+  permission: 'permission',
+  snippet: 'snippet',
+  close: 'close',
+}
+
+export type OperatorPositionSource = Pick<
+  OperatorCallContext,
+  'operatorCallWorkflow' | 'websiteUrl' | 'goals'
+>
+
+export type CallStepMark = 'done' | 'current' | 'not_yet_saved'
+
 type Wf = {
   stepSavedAt?: Record<string, string>
   snippetPending?: boolean
@@ -38,6 +55,85 @@ export function stepSaved(ctx: OperatorCallContext, key: string): boolean {
 
 export function formatOperatorStatus(status: string): string {
   return status.replace(/_/g, ' ')
+}
+
+export function formatCallStepLabel(step: CallStep): string {
+  return CALL_STEP_LABELS[step]
+}
+
+function contextForOperatorPosition(source: OperatorPositionSource): OperatorCallContext {
+  return {
+    businessId: '',
+    userId: '',
+    customerEmail: null,
+    operatorListStatus: 'signup_complete',
+    signupCompletedAt: null,
+    businessName: null,
+    businessCountry: null,
+    accountCurrencyCode: null,
+    accountTimeZone: null,
+    websiteUrl: source.websiteUrl,
+    services: [],
+    serviceAreas: [],
+    whoBuysToday: null,
+    howBuyersContact: null,
+    orderValueHint: null,
+    goals: source.goals,
+    managedAdsAccountConsentAt: null,
+    operatorCallWorkflow: source.operatorCallWorkflow,
+    signupScrape: {
+      fetched: false,
+      pages: [],
+      fetchedAt: null,
+      homepageGtmPublicId: null,
+      status: null,
+      websiteUrl: null,
+    },
+    callsAllowed: false,
+    contactMethods: null,
+    businessHours: '',
+    typicalOrderValue: null,
+  }
+}
+
+/** Plain-words stop position for the admin list (before / step N of 7 / after / captured). */
+export function resolveOperatorCallPosition(source: OperatorPositionSource): string {
+  const ctx = contextForOperatorPosition(source)
+  if (allRequiredStepsSaved(ctx)) return 'Captured'
+  if (!stepSaved(ctx, 'start_call')) return 'Before call'
+  if (!allCallStepsSaved(ctx)) {
+    const step = firstUnsavedCallStep(ctx)
+    const idx = CALL_STEPS.indexOf(step) + 1
+    return `Step ${idx} of ${CALL_STEPS.length}`
+  }
+  return 'After call'
+}
+
+export function operatorHeaderPhaseLabel(phase: OperatorPhase, callStep: CallStep): string {
+  if (phase === 'before') return 'Before the call'
+  if (phase === 'after') return 'After the call'
+  if (phase === 'success') return 'Captured'
+  const idx = CALL_STEPS.indexOf(callStep) + 1
+  return `On the call — step ${idx} of ${CALL_STEPS.length}`
+}
+
+export function callStepMark(
+  ctx: OperatorCallContext,
+  step: CallStep,
+  currentStep: CallStep,
+): CallStepMark {
+  if (step === currentStep) return 'current'
+  if (isCallStepSaved(ctx, step)) return 'done'
+  return 'not_yet_saved'
+}
+
+export function formatCallStepMarkLabel(
+  mark: CallStepMark,
+  savedOnCurrent: boolean,
+): string {
+  if (mark === 'done') return 'done'
+  if (mark === 'not_yet_saved') return 'not yet saved'
+  return savedOnCurrent ? 'current, saved' : 'current'
 }
 
 export function isSnippetStepSaved(ctx: OperatorCallContext): boolean {
@@ -175,4 +271,71 @@ export function hasWebsiteOnRecord(ctx: OperatorCallContext): boolean {
   const wf = wfOf(ctx)
   if (wf.call?.noWebsite === true) return false
   return Boolean(ctx.websiteUrl?.trim())
+}
+
+const OPERATOR_NAV_PREFIX = 'operatorCallNav:'
+
+export type OperatorNavState = {
+  phase: OperatorPhase
+  callStep: CallStep
+}
+
+export function operatorNavStorageKey(businessId: string): string {
+  return `${OPERATOR_NAV_PREFIX}${businessId}`
+}
+
+export function readOperatorNavState(businessId: string): OperatorNavState | null {
+  if (typeof sessionStorage === 'undefined') return null
+  try {
+    const raw = sessionStorage.getItem(operatorNavStorageKey(businessId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return null
+    const phase = (parsed as { phase?: unknown }).phase
+    const callStep = (parsed as { callStep?: unknown }).callStep
+    if (phase !== 'before' && phase !== 'call' && phase !== 'after' && phase !== 'success') {
+      return null
+    }
+    if (typeof callStep !== 'string' || !CALL_STEPS.includes(callStep as CallStep)) {
+      return null
+    }
+    return { phase, callStep: callStep as CallStep }
+  } catch {
+    return null
+  }
+}
+
+export function writeOperatorNavState(businessId: string, state: OperatorNavState): void {
+  if (typeof sessionStorage === 'undefined') return
+  sessionStorage.setItem(operatorNavStorageKey(businessId), JSON.stringify(state))
+}
+
+export function clearOperatorNavState(businessId: string): void {
+  if (typeof sessionStorage === 'undefined') return
+  sessionStorage.removeItem(operatorNavStorageKey(businessId))
+}
+
+/** Restore phase and step after workspace/strategy navigation; discard stale stored state. */
+export function resolvePhaseAndCallStep(
+  ctx: OperatorCallContext,
+  stored: OperatorNavState | null,
+): { phase: OperatorPhase; callStep: CallStep } {
+  const derived = deriveInitialPhase(ctx)
+  if (!stored || stored.phase !== derived) {
+    return {
+      phase: derived,
+      callStep: derived === 'call' ? firstUnsavedCallStep(ctx) : 'account_settings',
+    }
+  }
+  let callStep = stored.callStep
+  if (derived === 'call') {
+    const maxIdx = CALL_STEPS.indexOf(firstUnsavedCallStep(ctx))
+    const stepIdx = CALL_STEPS.indexOf(callStep)
+    if (stepIdx < 0) {
+      callStep = CALL_STEPS[maxIdx]
+    } else if (stepIdx > maxIdx) {
+      callStep = CALL_STEPS[maxIdx]
+    }
+  }
+  return { phase: stored.phase, callStep }
 }

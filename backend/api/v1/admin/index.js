@@ -88,7 +88,7 @@ router.get('/users', async (_req, res) => {
 router.get('/businesses', async (_req, res) => {
   const rows = await BusinessContext.find()
     .select(
-      'businessId businessName userId orgId confirmedAt updatedAt signupCompletedAt operatorCallWorkflow'
+      'businessId businessName userId orgId confirmedAt updatedAt signupCompletedAt operatorCallWorkflow websiteUrl goals'
     )
     .sort({ updatedAt: -1 })
     .limit(200)
@@ -108,6 +108,9 @@ router.get('/businesses', async (_req, res) => {
       confirmedAt: bc.confirmedAt ?? null,
       updatedAt: bc.updatedAt,
       operatorListStatus: resolveOperatorListStatus(bc),
+      operatorCallWorkflow: bc.operatorCallWorkflow ?? {},
+      websiteUrl: bc.websiteUrl ?? null,
+      goals: bc.goals ?? null,
     })),
   });
 });

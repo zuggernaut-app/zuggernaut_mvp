@@ -41,6 +41,9 @@ export type OperatorCallContext = {
     websiteUrl: string | null
   }
   callsAllowed: boolean
+  contactMethods: unknown
+  businessHours: string
+  typicalOrderValue: number | null
 }
 
 export async function adminGetOperatorCallContext(

@@ -48,6 +48,17 @@ function setCanonicalContactValue(contactMethods, kind, value) {
   return next;
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function parseOrderValueCapFromHint(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
 const FACT_CHECK_FIELDS = [
   'businessName',
   'websiteUrl',
@@ -236,8 +247,9 @@ async function recordSetupCallConfirmation(businessId, body) {
     sources.email = 'operator';
   }
 
-  if (body.orderValueHint != null && String(body.orderValueHint).trim()) {
-    doc.orderValueHint = String(body.orderValueHint).trim();
+  if (body.orderValueHint != null) {
+    const cap = parseOrderValueCapFromHint(body.orderValueHint);
+    doc.orderValueHint = cap != null ? String(cap) : '';
     sources.orderValueHint = 'operator';
   }
 

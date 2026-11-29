@@ -87,11 +87,11 @@ async function claimProviderResource(ctx) {
       },
       {
         $setOnInsert: {
-          setupRunId,
           businessId,
           provider,
           artifactType,
           idempotencyKey,
+          ...(setupRunId ? { setupRunId } : {}),
         },
         $set: {
           externalId: pendingExternalId,

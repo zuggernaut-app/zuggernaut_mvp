@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactElement, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
 import {
@@ -13,39 +13,37 @@ import { InlineLoading } from '../../components/feedback/InlineLoading'
 import { PageLayout } from '../../components/layout/PageLayout'
 import {
   CALL_STEPS,
+  CALL_STEP_LABELS,
   type CallStep,
   type OperatorPhase,
   allCallStepsSaved,
   allRequiredStepsSaved,
+  callStepMark,
+  clearOperatorNavState,
   deriveInitialPhase,
   firstUnsavedCallStep,
+  formatCallStepMarkLabel,
   formatOperatorStatus,
-  formAdInPlay,
+  readOperatorNavState,
+  resolvePhaseAndCallStep,
+  writeOperatorNavState,
   hasWebsiteOnRecord,
   isAfterWorkComplete,
   isCallStepSaved,
   liveCheckResult,
   needsAfterFormFlow,
   needsAfterPageSource,
+  operatorHeaderPhaseLabel,
   signupScrapeMessage,
   stepSaved,
 } from '../../lib/operatorCallProgress'
+import { readContactFromMethods } from '../../components/admin/adminWorkspaceUtils'
 import {
   SIGNUP_ACCOUNT_CURRENCIES,
   formatTimeZoneSelectLabel,
   listCountryOptions,
   listTimeZoneOptions,
 } from '../../lib/signupAccount'
-
-function phaseLabel(phase: OperatorPhase, callStep: CallStep): string {
-  if (phase === 'before') return 'Before the call'
-  if (phase === 'call') {
-    const idx = CALL_STEPS.indexOf(callStep) + 1
-    return `On the call — step ${idx} of ${CALL_STEPS.length}`
-  }
-  if (phase === 'after') return 'After the call'
-  return 'Everything is captured'
-}
 
 function displayLine(value: string | null | undefined, empty = 'Not entered yet'): string {
   const t = typeof value === 'string' ? value.trim() : ''
@@ -72,10 +70,17 @@ export function AdminOperatorBusinessPage(): ReactElement {
       const res = await adminGetOperatorCallContext(businessId)
       setContext(res.context)
       if (!phaseInitialized) {
-        const initial = deriveInitialPhase(res.context)
+        const stored = readOperatorNavState(businessId)
+        const { phase: initial, callStep: initialStep } = resolvePhaseAndCallStep(
+          res.context,
+          stored,
+        )
+        if (stored && stored.phase !== deriveInitialPhase(res.context)) {
+          clearOperatorNavState(businessId)
+        }
         setPhase(initial)
         if (initial === 'call') {
-          setCallStep(firstUnsavedCallStep(res.context))
+          setCallStep(initialStep)
         }
         setPhaseInitialized(true)
       }
@@ -90,6 +95,17 @@ export function AdminOperatorBusinessPage(): ReactElement {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    if (!businessId || !phaseInitialized) return
+    writeOperatorNavState(businessId, { phase, callStep })
+  }, [businessId, phase, callStep, phaseInitialized])
+
+  useEffect(() => {
+    if (phase === 'success' && businessId) {
+      clearOperatorNavState(businessId)
+    }
+  }, [phase, businessId])
 
   useEffect(() => {
     if (!businessId) return
@@ -124,6 +140,7 @@ export function AdminOperatorBusinessPage(): ReactElement {
       setContext(res.context)
       if (allRequiredStepsSaved(res.context)) {
         setPhase('success')
+        clearOperatorNavState(businessId)
       }
       return res.context
     } catch (err) {
@@ -148,6 +165,14 @@ export function AdminOperatorBusinessPage(): ReactElement {
     )
   }
 
+  const headerPhone = context
+    ? readContactFromMethods(context.contactMethods).phone || 'No phone on file'
+    : ''
+
+  function handleBackToListClick(): void {
+    if (businessId) clearOperatorNavState(businessId)
+  }
+
   return (
     <PageLayout
       title={context?.businessName ?? 'Operator call'}
@@ -157,18 +182,35 @@ export function AdminOperatorBusinessPage(): ReactElement {
           : undefined
       }
     >
-      <p>
-        <Link to="/admin">Back to list</Link>
-      </p>
       <ErrorAlert message={error} />
       {loading || !context ? (
         <InlineLoading label="Loading…" />
       ) : (
         <>
-          <p style={{ marginBottom: '1rem', fontWeight: 600 }}>{phaseLabel(phase, callStep)}</p>
+          <header>
+            <p className="lead">
+              {context.businessName ?? businessId}
+              {' · '}
+              {context.customerEmail ?? 'no email'}
+              {' · '}
+              {headerPhone}
+            </p>
+            <p>{operatorHeaderPhaseLabel(phase, callStep)}</p>
+            <nav className="actions">
+              <Link className="btn btn-secondary" to="/admin" onClick={handleBackToListClick}>
+                Back to list
+              </Link>
+              <Link className="btn btn-secondary" to={`/admin/businesses/${businessId}`}>
+                Workspace
+              </Link>
+              <Link className="btn btn-secondary" to={`/admin/businesses/${businessId}/strategy`}>
+                Strategy
+              </Link>
+            </nav>
+          </header>
 
           {allComplete ? (
-            <nav className="actions" style={{ marginBottom: '1rem', flexWrap: 'wrap', gap: '0.35rem' }}>
+            <nav className="actions">
               <button type="button" className="btn btn-secondary" onClick={() => setPhase('before')}>
                 Review before the call
               </button>
@@ -185,7 +227,7 @@ export function AdminOperatorBusinessPage(): ReactElement {
           ) : null}
 
           {context.operatorListStatus === 'needs_operator_follow_up' ? (
-            <section style={{ marginBottom: '1.5rem', padding: '1rem', border: '1px solid #ccc' }}>
+            <section>
               <h2>Clear needs operator follow-up</h2>
               <label>
                 One-line note
@@ -241,7 +283,15 @@ export function AdminOperatorBusinessPage(): ReactElement {
                 <dt>How buyers get in touch</dt>
                 <dd>{displayLine(context.howBuyersContact)}</dd>
                 <dt>Typical order value</dt>
-                <dd>{displayLine(context.orderValueHint)}</dd>
+                <dd>
+                  {context.typicalOrderValue != null
+                    ? String(context.typicalOrderValue)
+                    : displayLine(context.orderValueHint)}
+                </dd>
+                <dt>Business hours</dt>
+                <dd>
+                  {context.businessHours.trim() ? context.businessHours : 'Not entered yet'}
+                </dd>
               </dl>
 
               <h3 style={{ marginTop: '1.25rem' }}>Fetched website</h3>
@@ -316,7 +366,30 @@ export function AdminOperatorBusinessPage(): ReactElement {
 
           {phase === 'call' ? (
             <section>
-              <div className="actions" style={{ marginBottom: '0.75rem', gap: '0.35rem' }}>
+              <ol>
+                {CALL_STEPS.map((step, index) => {
+                  const mark = callStepMark(context, step, callStep)
+                  const stepSavedNow = isCallStepSaved(context, step)
+                  const canOpen = allComplete || index <= maxReachableCallIndex
+                  return (
+                    <li key={step}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!canOpen}
+                        onClick={() => {
+                          if (canOpen) setCallStep(step)
+                        }}
+                      >
+                        {CALL_STEP_LABELS[step]} —{' '}
+                        {formatCallStepMarkLabel(mark, stepSavedNow)}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ol>
+
+              <div className="actions">
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -404,7 +477,7 @@ export function AdminOperatorBusinessPage(): ReactElement {
 
               {callStep === 'business_answers' ? (
                 <form
-                  onSubmit={(e) => {
+                  onSubmit={(e: FormEvent<HTMLFormElement>) => {
                     e.preventDefault()
                     const fd = new FormData(e.currentTarget)
                     void saveAndRefresh(() =>
@@ -413,6 +486,7 @@ export function AdminOperatorBusinessPage(): ReactElement {
                         serviceAreas: fd.get('serviceAreas'),
                         whoBuysToday: fd.get('whoBuysToday'),
                         howBuyersContact: fd.get('howBuyersContact'),
+                        businessHours: fd.get('businessHours'),
                         orderValueHint: fd.get('orderValueHint'),
                         orderValueUnknown: fd.get('orderValueUnknown') === 'on',
                       }),
@@ -430,7 +504,21 @@ export function AdminOperatorBusinessPage(): ReactElement {
                   </label>
                   <label>Who buys <input name="whoBuysToday" defaultValue={context.whoBuysToday ?? ''} /></label>
                   <label>How contact <input name="howBuyersContact" defaultValue={context.howBuyersContact ?? ''} /></label>
-                  <label>Order value <input name="orderValueHint" defaultValue={context.orderValueHint ?? ''} /></label>
+                  <label>
+                    Business hours
+                    <input name="businessHours" defaultValue={context.businessHours} />
+                  </label>
+                  <label>
+                    Order value (number)
+                    <input
+                      name="orderValueHint"
+                      defaultValue={
+                        context.typicalOrderValue != null
+                          ? String(context.typicalOrderValue)
+                          : (context.orderValueHint ?? '')
+                      }
+                    />
+                  </label>
                   <label><input type="checkbox" name="orderValueUnknown" /> Unknown order value (needs follow-up)</label>
                   <button type="submit" className="btn btn-primary">Save</button>
                   {currentStepSaved ? <span> Saved.</span> : null}

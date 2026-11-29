@@ -6,7 +6,10 @@ import { adminListBusinesses, type AdminBusinessDto } from '../../api/admin'
 
 import { ApiError } from '../../api/client'
 
-import { formatOperatorStatus } from '../../lib/operatorCallProgress'
+import {
+  formatOperatorStatus,
+  resolveOperatorCallPosition,
+} from '../../lib/operatorCallProgress'
 
 import { ErrorAlert } from '../../components/feedback/ErrorAlert'
 
@@ -24,6 +27,8 @@ export function AdminConsolePage(): ReactElement {
   const [error, setError] = useState<string | null>(null)
 
   const [showHiddenStatuses, setShowHiddenStatuses] = useState(false)
+
+  const [searchQuery, setSearchQuery] = useState('')
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -52,6 +57,16 @@ export function AdminConsolePage(): ReactElement {
     return businesses.filter((bc) => !HIDDEN_BY_DEFAULT.has(bc.operatorListStatus))
   }, [businesses, showHiddenStatuses])
 
+  const filteredBusinesses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return visibleBusinesses
+    return visibleBusinesses.filter((bc) => {
+      const name = (bc.businessName ?? bc.businessId).toLowerCase()
+      const email = (bc.customerEmail ?? '').toLowerCase()
+      return name.includes(q) || email.includes(q)
+    })
+  }, [visibleBusinesses, searchQuery])
+
   return (
     <PageLayout title="Admin console" lead="Operator working list.">
       <ErrorAlert message={error} />
@@ -60,8 +75,8 @@ export function AdminConsolePage(): ReactElement {
         <InlineLoading label="Loading admin data…" />
       ) : (
         <section>
-          <h2>Businesses ({visibleBusinesses.length} shown)</h2>
-          <label style={{ display: 'block', marginBottom: '0.5rem' }}>
+          <h2>Businesses ({filteredBusinesses.length} shown)</h2>
+          <label>
             <input
               type="checkbox"
               checked={showHiddenStatuses}
@@ -69,13 +84,26 @@ export function AdminConsolePage(): ReactElement {
             />
             Show signup not finished and finished
           </label>
+          <label>
+            Search by business name or email
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </label>
 
           <ul>
-            {visibleBusinesses.map((bc) => (
-              <li key={bc.businessId} style={{ marginBottom: '0.5rem' }}>
+            {filteredBusinesses.map((bc) => (
+              <li key={bc.businessId}>
                 {bc.businessName ?? bc.businessId} · {bc.customerEmail ?? 'no email'} ·{' '}
-                {formatOperatorStatus(bc.operatorListStatus)}
-                <div className="actions" style={{ marginTop: '0.35rem' }}>
+                {formatOperatorStatus(bc.operatorListStatus)} ·{' '}
+                {resolveOperatorCallPosition({
+                  operatorCallWorkflow: bc.operatorCallWorkflow,
+                  websiteUrl: bc.websiteUrl,
+                  goals: bc.goals,
+                })}
+                <div className="actions">
                   <Link
                     className="btn btn-primary"
                     to={`/admin/businesses/${bc.businessId}/operator`}

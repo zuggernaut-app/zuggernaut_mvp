@@ -37,6 +37,17 @@ const { ensureSlotBuiltFromLatestFacts } = require('./leadCampaignFactRebuildSer
 const logger = createLogger({ name: 'leadCampaignManagementService' });
 
 /**
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function parseOrderValueCapFromHint(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
  * @param {object | null | undefined} setDoc
  * @param {'recommended' | 'alternative'} slot
  * @param {object | null | undefined} slotDoc
@@ -155,10 +166,9 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
   const { ceiling, floor, currency } = await resolvePlanCeilingMicros(businessId);
   const BusinessContext = mongoose.model('BusinessContext');
   const bc = await BusinessContext.findOne({ businessId }).select('orderValueHint').lean();
-  const orderValueHint =
-    typeof bc?.orderValueHint === 'string' ? bc.orderValueHint.trim() : '';
-  const recommendedBudgetLabel = orderValueHint || null;
-  const recommendedBudgetMicros = orderValueHint ? null : floor;
+  const orderValueCap = parseOrderValueCapFromHint(bc?.orderValueHint);
+  const recommendedBudgetLabel = orderValueCap != null ? String(orderValueCap) : null;
+  const recommendedBudgetMicros = floor;
   await refreshTrackingStatusForBusiness(businessId);
   const set = await getLeadCampaignSet(businessId);
   const subscriptionStatus = await getSubscriptionStatusForBusinessOwner(businessId);

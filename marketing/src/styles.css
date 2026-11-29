@@ -282,8 +282,21 @@ a:hover {
     linear-gradient(180deg, #fafcfb 0%, #ffffff 70%);
 }
 
-.hero__content {
+.hero__grid {
+  display: grid;
+  grid-template-columns: 1fr minmax(17rem, 22rem);
+  gap: clamp(2rem, 5vw, 3rem);
+  align-items: center;
+}
+
+.hero__copy {
   max-width: 40rem;
+}
+
+@media (max-width: 800px) {
+  .hero__grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .hero h1 {
