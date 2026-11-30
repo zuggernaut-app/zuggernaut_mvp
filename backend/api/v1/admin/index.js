@@ -27,6 +27,13 @@ const { refreshTrackingStatusForBusiness } = require('../../../services/capabili
 const {
   regenerateCampaignSlotAd,
   LeadCampaignRegenerationError,
+  LeadCampaignImmutablePlanError,
+  getMarketingAiPlanReviewView,
+  acceptMarketingAiPlanReview,
+  sendBackMarketingAiPlanReview,
+  getMarketingAiPlanBuildView,
+  getMarketingAiPlanStartGate,
+  retryMarketingAiPlanBuild,
 } = require('../../../services/capabilities/leadCampaignRegenerationService');
 const {
   OperatorCallWorkflowError,
@@ -355,7 +362,8 @@ function mapOperatorError(err, res) {
   if (
     err instanceof LeadCampaignOperatorError ||
     err instanceof LeadCampaignScrapeError ||
-    err instanceof LeadCampaignRegenerationError
+    err instanceof LeadCampaignRegenerationError ||
+    err instanceof LeadCampaignImmutablePlanError
   ) {
     const statusByCode = {
       not_found: 404,
@@ -412,6 +420,99 @@ router.post('/businesses/:businessId/setup-call', async (req, res, next) => {
       return res.status(400).json({ error: 'validation_error', message: 'Invalid businessId' });
     }
     const result = await recordSetupCallConfirmation(businessId, req.body ?? {});
+    return res.status(200).json(result);
+  } catch (err) {
+    const mapped = mapOperatorError(err, res);
+    if (mapped) return mapped;
+    return next(err);
+  }
+});
+
+/** Phase 6 `review-plan` — read / accept / send-back only; no Google Ads or model calls. */
+router.get('/businesses/:businessId/marketing-ai-plan/review', async (req, res, next) => {
+  try {
+    const businessId = req.params.businessId;
+    if (!mongoose.Types.ObjectId.isValid(businessId)) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid businessId' });
+    }
+    const view = await getMarketingAiPlanReviewView(businessId);
+    return res.status(200).json(view);
+  } catch (err) {
+    const mapped = mapOperatorError(err, res);
+    if (mapped) return mapped;
+    return next(err);
+  }
+});
+
+router.post('/businesses/:businessId/marketing-ai-plan/:planId/accept', async (req, res, next) => {
+  try {
+    const { businessId, planId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(businessId) || !mongoose.Types.ObjectId.isValid(planId)) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid business or plan id.' });
+    }
+    const result = await acceptMarketingAiPlanReview(businessId, planId);
+    return res.status(200).json(result);
+  } catch (err) {
+    const mapped = mapOperatorError(err, res);
+    if (mapped) return mapped;
+    return next(err);
+  }
+});
+
+router.get('/businesses/:businessId/marketing-ai-plan/start-gate', async (req, res, next) => {
+  try {
+    const { businessId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(businessId)) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid businessId' });
+    }
+    const result = await getMarketingAiPlanStartGate(businessId);
+    return res.status(200).json(result);
+  } catch (err) {
+    const mapped = mapOperatorError(err, res);
+    if (mapped) return mapped;
+    return next(err);
+  }
+});
+
+router.get('/businesses/:businessId/marketing-ai-plan/:planId/build', async (req, res, next) => {
+  try {
+    const { businessId, planId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(businessId) || !mongoose.Types.ObjectId.isValid(planId)) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid business or plan id.' });
+    }
+    const result = await getMarketingAiPlanBuildView(businessId, planId);
+    return res.status(200).json(result);
+  } catch (err) {
+    const mapped = mapOperatorError(err, res);
+    if (mapped) return mapped;
+    return next(err);
+  }
+});
+
+router.post('/businesses/:businessId/marketing-ai-plan/:planId/build/retry', async (req, res, next) => {
+  try {
+    const { businessId, planId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(businessId) || !mongoose.Types.ObjectId.isValid(planId)) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid business or plan id.' });
+    }
+    const result = await retryMarketingAiPlanBuild(businessId, planId);
+    return res.status(200).json(result);
+  } catch (err) {
+    const mapped = mapOperatorError(err, res);
+    if (mapped) return mapped;
+    return next(err);
+  }
+});
+
+router.post('/businesses/:businessId/marketing-ai-plan/:planId/send-back', async (req, res, next) => {
+  try {
+    const { businessId, planId } = req.params;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const removeItemIds = Array.isArray(req.body?.removeItemIds) ? req.body.removeItemIds : [];
+    if (!mongoose.Types.ObjectId.isValid(businessId) || !mongoose.Types.ObjectId.isValid(planId)) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid business or plan id.' });
+    }
+    const result = await sendBackMarketingAiPlanReview(businessId, planId, reason, removeItemIds);
     return res.status(200).json(result);
   } catch (err) {
     const mapped = mapOperatorError(err, res);
@@ -496,6 +597,67 @@ router.post('/businesses/:businessId/lead-campaigns/:slot/retire', async (req, r
   } catch (err) {
     const mapped = mapOperatorError(err, res);
     if (mapped) return mapped;
+    return next(err);
+  }
+});
+
+const {
+  validateIntelligenceTestConfig,
+  validateIntelligenceTestInput,
+  createIntelligenceTestRun,
+  scheduleIntelligenceTestExecution,
+  listIntelligenceTestRunsWithSteps,
+  getIntelligenceTestRunDetail,
+  interruptStaleIntelligenceTestRuns,
+} = require('../../../services/capabilities/businessFactVersionService');
+
+router.post('/intelligence-tests', async (req, res, next) => {
+  try {
+    const config = validateIntelligenceTestConfig();
+    if (!config.ok) {
+      return res.status(400).json({ error: config.code });
+    }
+    await interruptStaleIntelligenceTestRuns();
+    const activeRunning = await mongoose.model('IntelligenceTestRun').findOne({ state: 'running' }).lean();
+    if (activeRunning) {
+      return res.status(409).json({ error: 'run_in_progress', runId: activeRunning._id.toString() });
+    }
+    const input = validateIntelligenceTestInput(req.body ?? {});
+    if (!input.ok) {
+      return res.status(400).json({ error: input.code, fields: input.fields ?? [] });
+    }
+    const created = await createIntelligenceTestRun(req.user.id, input.normalized);
+    if (!created.ok) {
+      return res.status(409).json({ error: created.code });
+    }
+    scheduleIntelligenceTestExecution(created.runId);
+    return res.status(202).json({ runId: created.runId });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/intelligence-tests/runs', async (_req, res, next) => {
+  try {
+    const runs = await listIntelligenceTestRunsWithSteps();
+    return res.status(200).json({ runs });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/intelligence-tests/runs/:runId', async (req, res, next) => {
+  try {
+    const { runId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(runId)) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid runId' });
+    }
+    const detail = await getIntelligenceTestRunDetail(runId);
+    if (!detail) {
+      return res.status(404).json({ error: 'not_found' });
+    }
+    return res.status(200).json(detail);
+  } catch (err) {
     return next(err);
   }
 });

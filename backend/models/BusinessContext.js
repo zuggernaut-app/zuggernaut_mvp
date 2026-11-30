@@ -99,6 +99,14 @@ const businessContextSchema = new mongoose.Schema(
     signupCompletedAt: { type: Date },
     /** Set when the operator completes the confirmation call (distinct from customer context confirm). */
     setupCallConfirmedAt: { type: Date },
+    /**
+     * Signup scrape run bound at `setup_call_confirmed`; later scrapes must not replace this handoff.
+     */
+    setupCallBoundScrapeRunId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ScrapeRun',
+      index: true,
+    },
     /** Set when the operator completes at least one fact-check submission. */
     factCheckCompletedAt: { type: Date },
     /** Customer finished the optional Google account-linking step. */
@@ -146,9 +154,30 @@ const businessContextSchema = new mongoose.Schema(
     /**
      * Operator confirmation-call workflow (before / during / after call).
      * List status is derived via resolveOperatorListStatus unless needsOperatorFollowUp is set.
+     * `call.weeklyCapacity`, `call.weeklyCapacityStatus`, `call.nextBuyerStep`, and `call.businessHours`
+     * are operator business-answer fields; frozen on `setup_call_confirmed` fact versions.
      */
     operatorCallWorkflow: { type: mongoose.Schema.Types.Mixed, default: undefined },
     confirmedAt: { type: Date },
+    /**
+     * Completed Keyword Planner lookups keyed by fact version + Ads account/geo/language.
+     * Failures are not persisted; entries are replaced when the same cache key is stored again.
+     */
+    keywordLookupCompletions: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    /**
+     * Lookup refusal codes (`no_place`, `no_language`, `no_ads_account`) keyed by fact version + account.
+     */
+    keywordLookupRefusals: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    /**
+     * Operator-owned marketing-plan outcomes (e.g. `reconfirmation_required` for `place_not_clear`).
+     * Keyed by `${planId}:${reason}`; written once per sent-back plan and reason.
+     */
+    marketingPlanOperatorOutcomes: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    /**
+     * Run-scoped read-only Google Ads connection context for private intelligence tests.
+     * Tokens are resolved from `connectionBusinessId`; the IntegrationConnection row is not moved.
+     */
+    intelligenceTestAdsConnectionContext: { type: mongoose.Schema.Types.Mixed, default: undefined },
   },
   { timestamps: true }
 );

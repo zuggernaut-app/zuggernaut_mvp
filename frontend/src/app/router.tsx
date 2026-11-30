@@ -23,7 +23,14 @@ import { StartSetupPage } from '../pages/StartSetupPage'
 import { BusinessSetupPage } from '../pages/BusinessSetupPage'
 import { SetupProgressPage } from '../pages/SetupProgressPage'
 import { SetupReportPage } from '../pages/SetupReportPage'
+import { AdminIntelligenceTestsPage } from '../pages/admin/AdminIntelligenceTestsPage'
+import { AdminIntelligenceTestRunsPage } from '../pages/admin/AdminIntelligenceTestRunsPage'
 
+/**
+ * Grounding — customer-facing and admin routes (unlisted admin URLs omitted from product nav):
+ * `/admin/intelligence-tests` — start a private intelligence test run (platform admin).
+ * `/admin/intelligence-tests/runs` — saved intelligence test runs (platform admin).
+ */
 export function AppRoutes(): ReactElement {
   return (
     <Routes>
@@ -100,6 +107,26 @@ export function AppRoutes(): ReactElement {
           <RequireAuth>
             <RequirePlatformAdmin>
               <AdminBusinessStrategyPage />
+            </RequirePlatformAdmin>
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/intelligence-tests/runs"
+        element={
+          <RequireAuth>
+            <RequirePlatformAdmin>
+              <AdminIntelligenceTestRunsPage />
+            </RequirePlatformAdmin>
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/intelligence-tests"
+        element={
+          <RequireAuth>
+            <RequirePlatformAdmin>
+              <AdminIntelligenceTestsPage />
             </RequirePlatformAdmin>
           </RequireAuth>
         }

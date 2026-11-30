@@ -15,6 +15,8 @@ require('./ProviderSnapshot');
 require('./IntegrationArtifact');
 require('./AuditReport');
 require('./CampaignPlan');
+require('./CampaignPlan').IntelligenceTestRun;
+require('./CampaignPlan').IntelligenceTestRunStep;
 require('./LeadCampaignSet');
 require('./Plan');
 require('./Subscription');
@@ -35,6 +37,11 @@ module.exports = {
   IntegrationArtifact: require('./IntegrationArtifact'),
   AuditReport: require('./AuditReport'),
   CampaignPlan: require('./CampaignPlan'),
+  MarketingAiPlan: require('./CampaignPlan').MarketingAiPlan,
+  MarketingAiPlanBuild: require('./CampaignPlan').MarketingAiPlanBuild,
+  MarketingAiPlanProviderId: require('./CampaignPlan').MarketingAiPlanProviderId,
+  IntelligenceTestRun: require('./CampaignPlan').IntelligenceTestRun,
+  IntelligenceTestRunStep: require('./CampaignPlan').IntelligenceTestRunStep,
   LeadCampaignSet: require('./LeadCampaignSet'),
   Plan: require('./Plan'),
   Subscription: require('./Subscription'),

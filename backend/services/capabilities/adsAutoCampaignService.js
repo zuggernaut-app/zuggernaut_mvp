@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const { SETUP_STEP_NAMES } = require('../../constants/setupWorkflow');
 const { adsCampaignIdempotencyKey, findReusableArtifact, businessScopedIdempotencyKey } = require('../../constants/idempotency');
 const { computeBusinessIntentFingerprint } = require('../../lib/idempotency/businessIntentFingerprint');
+const crypto = require('crypto');
 const {
   createCampaignBudget,
   createCampaign,
@@ -14,6 +15,10 @@ const {
   createResponsiveSearchAd,
   linkCampaignToCustomConversionGoal,
   resolveConversionActionResourceName,
+  pauseAdsCampaign,
+  readMarketingAiPlanSlotConfiguration,
+  normalizeUrlForMarketingAiPlanReadBack,
+  mockResourceName,
 } = require('../integrations/googleAdsCampaignClient');
 const { GoogleAdsApiError } = require('../integrations/googleAdsConversionCatalogClient');
 const { requireSetupReadyConnection } = require('./setupReadyConnectionService');
@@ -24,9 +29,30 @@ const {
 const adsCampaignIntentService = require('./adsCampaignIntentService');
 const googleAdsCampaignComplianceService = require('./googleAdsCampaignComplianceService');
 const googleAdsGeoTargetClient = require('../integrations/googleAdsGeoTargetClient');
+const {
+  LEAD_CAMPAIGN_SLOTS,
+  MARKETING_AI_PLAN_PAGE_CHECK_STALE_DAYS,
+  MARKETING_AI_PLAN_BUILD_MAX_ATTEMPTS,
+  MARKETING_AI_PLAN_BUILD_CLAIM_TTL_MS,
+  FLOOR_DAILY_MICROS,
+  PLAN_CEILING_DAILY_MICROS,
+  KEYWORD_LOOKUP_REFUSAL_CODES,
+} = require('../../constants/leadCampaign');
+const { marketingAiPlanFreshnessReasons } = require('./businessFactVersionService');
 const BusinessContext = mongoose.model('BusinessContext');
 const CampaignPlan = mongoose.model('CampaignPlan');
+const MarketingAiPlan = mongoose.model('MarketingAiPlan');
+const MarketingAiPlanBuild = mongoose.model('MarketingAiPlanBuild');
+const MarketingAiPlanProviderId = mongoose.model('MarketingAiPlanProviderId');
 const IntegrationArtifact = mongoose.model('IntegrationArtifact');
+const IntegrationConnection = mongoose.model('IntegrationConnection');
+const { createLogger } = require('../../lib/observability/logger');
+
+const marketingAiPlanBuildLogger = createLogger({ name: 'marketingAiPlanBuild' });
+
+const SUPPORTED_KEYWORD_LOOKUP_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'INR', 'AUD', 'CAD']);
+const KEYWORD_LOOKUP_MAX_PER_GROUP = 20;
+const MICROS_PER_UNIT = 1_000_000;
 
 class AdsProviderPreconditionError extends Error {
   /**
@@ -487,6 +513,1805 @@ async function createAdsAutoCampaign(ctx) {
   };
 }
 
+/**
+ * Resolve place and language from one successful keyword-lookup seed result (in memory only).
+ *
+ * @param {object} seedResult
+ * @param {{
+ *   businessId: import('mongoose').Types.ObjectId | string,
+ *   customerId: string,
+ * }} resolveCtx
+ * @returns {Promise<object>}
+ */
+async function resolveKeywordLookupSeedResult(seedResult, resolveCtx) {
+  if (!seedResult || seedResult.ok !== true) {
+    return seedResult;
+  }
+
+  const place = String(seedResult.place ?? '').trim();
+
+  const tokenBusinessId = resolveCtx.tokenBusinessId ?? resolveCtx.businessId;
+  const geoResult = await googleAdsGeoTargetClient.resolveStrictGeoTargetConstant({
+    businessId: resolveCtx.businessId,
+    tokenBusinessId,
+    customerId: resolveCtx.customerId,
+    label: place,
+  });
+
+  if (!geoResult.ok) {
+    return geoResult;
+  }
+
+  const languageResult = await googleAdsGeoTargetClient.resolveStrictLanguageConstant({
+    businessId: resolveCtx.businessId,
+    tokenBusinessId,
+    customerId: resolveCtx.customerId,
+    language: seedResult.language,
+  });
+
+  if (!languageResult.ok) {
+    return languageResult;
+  }
+
+  return {
+    ...seedResult,
+    ok: true,
+    place: geoResult.place,
+    geoTargetResourceName: geoResult.resourceName,
+    languageResourceName: languageResult.resourceName,
+  };
+}
+
+/**
+ * @param {string | undefined | null} value
+ */
+function normalizeKeywordPhraseText(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .trim()
+    .replace(/[,.]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * @param {string} normalizedHaystack
+ * @param {string} normalizedNeedle
+ */
+function normalizedWholeWordContains(normalizedHaystack, normalizedNeedle) {
+  const needle = String(normalizedNeedle ?? '').trim();
+  if (!needle) {
+    return false;
+  }
+  const escaped = needle
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/\s+/g, '\\s+');
+  return new RegExp(`(^|\\s)${escaped}(\\s|$)`).test(normalizedHaystack);
+}
+
+/**
+ * @param {number | null | undefined} micros
+ */
+function microsToCurrencyAmount(micros) {
+  if (micros === null || micros === undefined || !Number.isFinite(Number(micros))) {
+    return null;
+  }
+  return Number(micros) / MICROS_PER_UNIT;
+}
+
+/**
+ * @param {number} amount
+ * @param {string} currencyCode
+ */
+function roundStoredCurrencyAmount(amount, currencyCode) {
+  const code = String(currencyCode ?? '').trim().toUpperCase();
+  const decimals = code === 'JPY' ? 0 : 2;
+  const factor = 10 ** decimals;
+  return Math.round(amount * factor) / factor;
+}
+
+/**
+ * @param {number[]} values
+ * @param {string} currencyCode
+ */
+function medianCurrencyFromCosts(values, currencyCode) {
+  const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (sorted.length < 1) {
+    return null;
+  }
+  const mid = Math.floor(sorted.length / 2);
+  const median =
+    sorted.length % 2 === 1
+      ? sorted[mid]
+      : (sorted[mid - 1] + sorted[mid]) / 2;
+  return roundStoredCurrencyAmount(median, currencyCode);
+}
+
+/**
+ * @param {object} placeResult
+ */
+function isKeywordLookupPlaceResultEligible(placeResult) {
+  if (!placeResult || placeResult.ok !== true) {
+    return false;
+  }
+  if (!Number.isFinite(placeResult.factVersion)) {
+    return false;
+  }
+  if (!String(placeResult.place ?? '').trim()) {
+    return false;
+  }
+  if (!String(placeResult.geoTargetResourceName ?? '').trim()) {
+    return false;
+  }
+  if (!String(placeResult.languageResourceName ?? '').trim()) {
+    return false;
+  }
+  const services = Array.isArray(placeResult.services) ? placeResult.services : [];
+  if (services.length < 1) {
+    return false;
+  }
+  return services.some((row) => String(row?.seed ?? '').trim());
+}
+
+/**
+ * @param {object} entry
+ * @param {object} cacheKey
+ */
+function keywordLookupCacheEntryMatches(entry, cacheKey) {
+  if (!entry || typeof entry !== 'object') {
+    return false;
+  }
+  return (
+    entry.factVersion === cacheKey.factVersion &&
+    String(entry.accountCustomerId ?? '') === String(cacheKey.accountCustomerId ?? '') &&
+    String(entry.accountCurrencyCode ?? '').toUpperCase() ===
+      String(cacheKey.accountCurrencyCode ?? '').toUpperCase() &&
+    String(entry.geoTargetResourceName ?? '') === String(cacheKey.geoTargetResourceName ?? '') &&
+    String(entry.languageResourceName ?? '') === String(cacheKey.languageResourceName ?? '')
+  );
+}
+
+/**
+ * @param {object | undefined | null} stored
+ * @param {object} cacheKey
+ */
+function findStoredKeywordLookupCompletion(stored, cacheKey) {
+  const rows = Array.isArray(stored)
+    ? stored
+    : stored && typeof stored === 'object'
+      ? Object.values(stored)
+      : [];
+  return rows.find((row) => keywordLookupCacheEntryMatches(row, cacheKey)) ?? null;
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ */
+function normalizeAdsCustomerId(customerId) {
+  if (customerId == null || customerId === '') return null;
+  return String(customerId).replace(/-/g, '').trim();
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ */
+async function readIntelligenceTestAdsConnectionContext(businessId) {
+  const bc = await BusinessContext.findOne({ businessId })
+    .select('intelligenceTestAdsConnectionContext')
+    .lean();
+  const ctx = bc?.intelligenceTestAdsConnectionContext;
+  if (!ctx || typeof ctx !== 'object' || !ctx.connectionId || !ctx.connectionBusinessId) {
+    return null;
+  }
+  return ctx;
+}
+
+async function validateKeywordLookupAdsAccount(businessId) {
+  const bc = await BusinessContext.findOne({ businessId })
+    .select('accountCurrencyCode managedAdsAccountConsentAt intelligenceTestAdsConnectionContext')
+    .lean();
+  const currency = String(bc?.accountCurrencyCode ?? '')
+    .trim()
+    .toUpperCase();
+  if (!currency || !SUPPORTED_KEYWORD_LOOKUP_CURRENCIES.has(currency)) {
+    return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency || null };
+  }
+
+  const intelCtx = bc?.intelligenceTestAdsConnectionContext;
+  if (intelCtx && intelCtx.connectionId && intelCtx.connectionBusinessId) {
+    const connection = await IntegrationConnection.findById(intelCtx.connectionId)
+      .select('provider providerIdentifiers connectionHealth businessId')
+      .lean();
+    if (!connection || connection.provider !== 'google_ads') {
+      return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency };
+    }
+    const configuredCustomer = normalizeAdsCustomerId(intelCtx.customerId);
+    const connectionCustomer = normalizeAdsCustomerId(connection.providerIdentifiers?.customerId);
+    const customerId = configuredCustomer || connectionCustomer;
+    if (!customerId) {
+      return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency };
+    }
+    if (process.env.GOOGLE_ADS_API_MOCK !== 'true') {
+      try {
+        await requireSetupReadyConnection(
+          intelCtx.connectionBusinessId,
+          'google_ads',
+          AdsProviderPreconditionError
+        );
+      } catch {
+        return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency };
+      }
+      const loginCustomerId = String(connection.providerIdentifiers?.loginCustomerId ?? '').trim();
+      if (!loginCustomerId) {
+        return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency };
+      }
+    }
+    return {
+      ok: true,
+      customerId,
+      accountCurrencyCode: currency,
+      tokenBusinessId: intelCtx.connectionBusinessId,
+    };
+  }
+
+  const connection = await IntegrationConnection.findOne({
+    businessId,
+    provider: 'google_ads',
+    connectionHealth: 'connected',
+  })
+    .select('providerIdentifiers connectionHealth')
+    .lean();
+
+  const customerId = String(connection?.providerIdentifiers?.customerId ?? '').trim();
+  if (!customerId) {
+    return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency };
+  }
+
+  if (process.env.GOOGLE_ADS_API_MOCK !== 'true') {
+    try {
+      await requireSetupReadyConnection(businessId, 'google_ads', AdsProviderPreconditionError);
+    } catch {
+      return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency };
+    }
+    const loginCustomerId = String(connection?.providerIdentifiers?.loginCustomerId ?? '').trim();
+    if (!loginCustomerId) {
+      return { ok: false, code: 'no_ads_account', accountCurrencyCode: currency };
+    }
+  }
+
+  return {
+    ok: true,
+    customerId,
+    accountCurrencyCode: currency,
+  };
+}
+
+/**
+ * @param {object[]} googleIdeas
+ * @param {object[]} seededServices — { service, seed }
+ * @param {string} placeText
+ * @param {string} currencyCode
+ */
+function buildKeywordLookupPayloadFromIdeas(googleIdeas, seededServices, placeText, currencyCode) {
+  const normalizedPlace = normalizeKeywordPhraseText(placeText);
+  const seedRows = (Array.isArray(seededServices) ? seededServices : [])
+    .map((row) => ({
+      service: String(row?.service ?? '').trim(),
+      seed: String(row?.seed ?? '').trim(),
+      normalizedSeed: normalizeKeywordPhraseText(row?.seed),
+    }))
+    .filter((row) => row.service && row.seed);
+
+  const seenNormalized = new Set();
+  const deduped = [];
+  for (const row of Array.isArray(googleIdeas) ? googleIdeas : []) {
+    const text = String(row?.text ?? '').trim();
+    if (!text) {
+      continue;
+    }
+    const normalized = normalizeKeywordPhraseText(text);
+    if (!normalized || seenNormalized.has(normalized)) {
+      continue;
+    }
+    seenNormalized.add(normalized);
+
+    const metrics = row.keywordIdeaMetrics ?? {};
+    const searchesRaw = metrics.avgMonthlySearches;
+    const hasMeasuredSearches =
+      searchesRaw !== null && searchesRaw !== undefined && Number.isFinite(Number(searchesRaw));
+    const monthlySearches = hasMeasuredSearches ? Number(searchesRaw) : null;
+
+    const averageCpc = microsToCurrencyAmount(metrics.averageCpcMicros);
+    const highTopOfPageBid = microsToCurrencyAmount(metrics.highTopOfPageBidMicros);
+
+    let serviceTag = null;
+    for (const seedRow of seedRows) {
+      if (normalizedWholeWordContains(normalized, seedRow.normalizedSeed)) {
+        serviceTag = seedRow.service;
+        break;
+      }
+    }
+
+    deduped.push({
+      text,
+      normalized,
+      service: serviceTag,
+      monthlySearches,
+      averageCpc,
+      highTopOfPageBid,
+      googleOrder: Number.isFinite(Number(row.googleOrder)) ? Number(row.googleOrder) : deduped.length,
+      fromGoogle: true,
+    });
+  }
+
+  const measured = deduped
+    .filter((row) => row.monthlySearches !== null)
+    .sort((a, b) => {
+      if (b.monthlySearches !== a.monthlySearches) {
+        return b.monthlySearches - a.monthlySearches;
+      }
+      return a.googleOrder - b.googleOrder;
+    });
+  const unmeasured = deduped
+    .filter((row) => row.monthlySearches === null)
+    .sort((a, b) => a.googleOrder - b.googleOrder);
+
+  const ranked = [...measured, ...unmeasured];
+
+  const byService = new Map(seedRows.map((row) => [row.service, []]));
+  const untagged = [];
+
+  for (const row of ranked) {
+    if (row.service && byService.has(row.service)) {
+      const bucket = byService.get(row.service);
+      if (bucket.length < KEYWORD_LOOKUP_MAX_PER_GROUP) {
+        bucket.push(row);
+      }
+    } else if (untagged.length < KEYWORD_LOOKUP_MAX_PER_GROUP) {
+      untagged.push(row);
+    }
+  }
+
+  const phrases = [];
+  for (const seedRow of seedRows) {
+    const bucket = byService.get(seedRow.service) ?? [];
+    if (bucket.length < 1) {
+      phrases.push({
+        text: seedRow.seed,
+        service: seedRow.service,
+        monthlySearches: null,
+        averageCpc: null,
+        highTopOfPageBid: null,
+        isFallbackSeed: true,
+      });
+      continue;
+    }
+    for (const row of bucket) {
+      phrases.push({
+        text: row.text,
+        service: row.service,
+        monthlySearches: row.monthlySearches,
+        averageCpc:
+          row.averageCpc !== null && row.averageCpc !== undefined
+            ? roundStoredCurrencyAmount(row.averageCpc, currencyCode)
+            : null,
+        highTopOfPageBid:
+          row.highTopOfPageBid !== null && row.highTopOfPageBid !== undefined
+            ? roundStoredCurrencyAmount(row.highTopOfPageBid, currencyCode)
+            : null,
+        isFallbackSeed: false,
+      });
+    }
+  }
+
+  for (const row of untagged) {
+    phrases.push({
+      text: row.text,
+      service: null,
+      monthlySearches: row.monthlySearches,
+      averageCpc:
+        row.averageCpc !== null && row.averageCpc !== undefined
+          ? roundStoredCurrencyAmount(row.averageCpc, currencyCode)
+          : null,
+      highTopOfPageBid:
+        row.highTopOfPageBid !== null && row.highTopOfPageBid !== undefined
+          ? roundStoredCurrencyAmount(row.highTopOfPageBid, currencyCode)
+          : null,
+      isFallbackSeed: false,
+    });
+  }
+
+  const googleKeptCount = phrases.filter((row) => !row.isFallbackSeed).length;
+  const serviceMedians = {};
+  const fewKeywords = {};
+
+  for (const seedRow of seedRows) {
+    const servicePhrases = phrases.filter((row) => row.service === seedRow.service);
+    const countForFew = servicePhrases.length;
+    if (countForFew >= 1 && countForFew <= 4) {
+      fewKeywords[seedRow.service] = true;
+    }
+
+    const qualifyingCpcs = servicePhrases
+      .filter(
+        (row) =>
+          !row.isFallbackSeed &&
+          row.averageCpc !== null &&
+          row.averageCpc !== undefined &&
+          normalizedWholeWordContains(normalizeKeywordPhraseText(row.text), normalizedPlace)
+      )
+      .map((row) => row.averageCpc);
+
+    serviceMedians[seedRow.service] = medianCurrencyFromCosts(qualifyingCpcs, currencyCode);
+  }
+
+  const keywordResearchUnmeasured = seedRows.some((row) => serviceMedians[row.service] === null);
+
+  return {
+    ok: googleKeptCount >= 1,
+    phrases,
+    serviceMedians,
+    flags: {
+      ...(Object.keys(fewKeywords).length > 0 ? { few_keywords: fewKeywords } : {}),
+      ...(keywordResearchUnmeasured ? { keyword_research_unmeasured: true } : {}),
+    },
+    googleKeptCount,
+  };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {object} completion
+ */
+async function persistKeywordLookupRefusal(businessId, row) {
+  const bc = await BusinessContext.findOne({ businessId }).select('keywordLookupRefusals').lean();
+  const existing = Array.isArray(bc?.keywordLookupRefusals) ? bc.keywordLookupRefusals : [];
+  const cacheKey = {
+    factVersion: row.factVersion,
+    accountCustomerId: row.accountCustomerId,
+    accountCurrencyCode: row.accountCurrencyCode,
+    geoTargetResourceName: row.geoTargetResourceName ?? '',
+    languageResourceName: row.languageResourceName ?? '',
+  };
+  const next = existing.filter((entry) => !keywordLookupCacheEntryMatches(entry, cacheKey));
+  next.push({
+    ...cacheKey,
+    code: row.code,
+    refusedAt: new Date().toISOString(),
+  });
+  await BusinessContext.updateOne({ businessId }, { $set: { keywordLookupRefusals: next } });
+}
+
+async function persistKeywordLookupCompletion(businessId, completion) {
+  const bc = await BusinessContext.findOne({ businessId }).select('keywordLookupCompletions').lean();
+  const existing = Array.isArray(bc?.keywordLookupCompletions) ? bc.keywordLookupCompletions : [];
+  const cacheKey = {
+    factVersion: completion.factVersion,
+    accountCustomerId: completion.accountCustomerId,
+    accountCurrencyCode: completion.accountCurrencyCode,
+    geoTargetResourceName: completion.geoTargetResourceName,
+    languageResourceName: completion.languageResourceName,
+  };
+  const next = existing.filter((row) => !keywordLookupCacheEntryMatches(row, cacheKey));
+  next.push(completion);
+  await BusinessContext.updateOne({ businessId }, { $set: { keywordLookupCompletions: next } });
+}
+
+/**
+ * Keyword Planner lookup after a successful place/language place result.
+ *
+ * @param {object} placeResult
+ * @param {{
+ *   businessId: import('mongoose').Types.ObjectId | string,
+ *   customerId?: string,
+ * }} resolveCtx
+ * @returns {Promise<object>}
+ */
+async function completeKeywordLookupAfterPlaceResult(placeResult, resolveCtx) {
+  if (!placeResult || placeResult.ok !== true) {
+    return placeResult;
+  }
+
+  if (!isKeywordLookupPlaceResultEligible(placeResult)) {
+    return placeResult;
+  }
+
+  const account = await validateKeywordLookupAdsAccount(resolveCtx.businessId);
+  if (!account.ok) {
+    await persistKeywordLookupRefusal(resolveCtx.businessId, {
+      factVersion: placeResult.factVersion,
+      accountCustomerId: '',
+      accountCurrencyCode: account.accountCurrencyCode ?? '',
+      code: account.code,
+    });
+    return { ok: false, code: 'no_ads_account' };
+  }
+
+  const cacheKey = {
+    factVersion: placeResult.factVersion,
+    accountCustomerId: account.customerId,
+    accountCurrencyCode: account.accountCurrencyCode,
+    geoTargetResourceName: String(placeResult.geoTargetResourceName).trim(),
+    languageResourceName: String(placeResult.languageResourceName).trim(),
+  };
+
+  const bc = await BusinessContext.findOne({ businessId: resolveCtx.businessId })
+    .select('keywordLookupCompletions')
+    .lean();
+  const cached = findStoredKeywordLookupCompletion(bc?.keywordLookupCompletions, cacheKey);
+  if (cached && cached.ok === true) {
+    return { ...cached, fromCache: true };
+  }
+
+  const sentSeeds = placeResult.services
+    .map((row) => String(row?.seed ?? '').trim())
+    .filter(Boolean);
+
+  const tokenBusinessId = account.tokenBusinessId ?? resolveCtx.tokenBusinessId ?? resolveCtx.businessId;
+  const ideasResult = await googleAdsGeoTargetClient.generateKeywordPlannerIdeas({
+    businessId: resolveCtx.businessId,
+    tokenBusinessId,
+    customerId: account.customerId,
+    seedTexts: sentSeeds,
+    geoTargetResourceName: cacheKey.geoTargetResourceName,
+    languageResourceName: cacheKey.languageResourceName,
+  });
+
+  if (!ideasResult.ok) {
+    return { ok: false, code: 'keyword_lookup_failed' };
+  }
+
+  const built = buildKeywordLookupPayloadFromIdeas(
+    ideasResult.ideas,
+    placeResult.services,
+    placeResult.place,
+    account.accountCurrencyCode
+  );
+
+  if (!built.ok) {
+    return { ok: false, code: 'keyword_lookup_failed' };
+  }
+
+  const completion = {
+    factVersion: cacheKey.factVersion,
+    accountCustomerId: cacheKey.accountCustomerId,
+    accountCurrencyCode: cacheKey.accountCurrencyCode,
+    geoTargetResourceName: cacheKey.geoTargetResourceName,
+    languageResourceName: cacheKey.languageResourceName,
+    place: String(placeResult.place).trim(),
+    language: String(placeResult.language ?? '').trim(),
+    sentSeeds,
+    phrases: built.phrases,
+    serviceMedians: built.serviceMedians,
+    flags: built.flags,
+    ok: true,
+    completedAt: new Date().toISOString(),
+  };
+
+  await persistKeywordLookupCompletion(resolveCtx.businessId, completion);
+
+  return { ...completion, fromCache: false };
+}
+
+/**
+ * Resolve seed place/language, then run Keyword Planner lookup when eligible.
+ *
+ * @param {object} seedResult
+ * @param {{
+ *   businessId: import('mongoose').Types.ObjectId | string,
+ *   customerId?: string,
+ * }} resolveCtx
+ * @returns {Promise<object>}
+ */
+async function persistKeywordLookupGeoRefusal(seedResult, resolveCtx, code) {
+  if (code !== 'no_place' && code !== 'no_language') {
+    return;
+  }
+  if (!Number.isFinite(seedResult?.factVersion)) {
+    return;
+  }
+  const account = await validateKeywordLookupAdsAccount(resolveCtx.businessId);
+  await persistKeywordLookupRefusal(resolveCtx.businessId, {
+    factVersion: seedResult.factVersion,
+    accountCustomerId: account.ok ? account.customerId : '',
+    accountCurrencyCode: account.ok
+      ? account.accountCurrencyCode
+      : String(account.accountCurrencyCode ?? '').toUpperCase(),
+    geoTargetResourceName: '',
+    languageResourceName: '',
+    code,
+  });
+}
+
+async function resolveKeywordLookupWithIdeas(seedResult, resolveCtx) {
+  const placeResult = await resolveKeywordLookupSeedResult(seedResult, resolveCtx);
+  if (!placeResult || placeResult.ok !== true) {
+    if (placeResult?.code) {
+      await persistKeywordLookupGeoRefusal(seedResult, resolveCtx, placeResult.code);
+    }
+    return placeResult;
+  }
+
+  const keywordLookup = await completeKeywordLookupAfterPlaceResult(placeResult, resolveCtx);
+  if (keywordLookup && keywordLookup.ok === false && keywordLookup.code) {
+    return keywordLookup;
+  }
+
+  return {
+    ...placeResult,
+    keywordLookup,
+  };
+}
+
+/**
+ * @param {object} plan
+ * @param {string} slotName
+ * @param {string} businessName
+ */
+function buildProviderIntentFromMarketingAiPlanSlot(plan, slotName, businessName) {
+  const slot = plan[slotName];
+  const planKey = String(plan._id ?? plan.planId ?? 'plan');
+  const label = String(businessName ?? 'Campaign').slice(0, 48);
+  const offer = String(slot?.offer ?? 'Search').slice(0, 40);
+  return {
+    campaign: {
+      name: `${label} — ${offer} [${slotName}]`,
+      budget: {
+        name: `${label} budget ${slotName} ${planKey.slice(-6)}`,
+        amountMicros: Number(slot.createdBudgetMicros),
+      },
+    },
+    adGroup: {
+      name: `${label} — ${offer}`,
+    },
+    ad: {
+      finalUrl: slot.finalUrl,
+      headlines: (Array.isArray(slot.headlines) ? slot.headlines : [])
+        .map((row) => String(row?.text ?? row ?? '').trim())
+        .filter(Boolean),
+      descriptions: (Array.isArray(slot.descriptions) ? slot.descriptions : [])
+        .map((row) => String(row?.text ?? row ?? '').trim())
+        .filter(Boolean),
+    },
+    keywords: (Array.isArray(slot.keywords) ? slot.keywords : []).map((row, index) => ({
+      text: String(row?.text ?? row ?? '').trim(),
+      matchType: 'PHRASE',
+      index,
+    })),
+    geoTargetConstant: String(slot.geoTargetResourceName ?? '').trim(),
+    languageResourceName: String(slot.languageResourceName ?? '').trim(),
+    negatives: Array.isArray(slot.negatives) ? slot.negatives : [],
+    action: slot.action,
+    planSlot: slot,
+  };
+}
+
+/**
+ * @param {object} planSlot
+ */
+function expectedReadBackFromPlanSlot(planSlot) {
+  return {
+    budgetMicros: Number(planSlot.createdBudgetMicros),
+    keywords: (Array.isArray(planSlot.keywords) ? planSlot.keywords : [])
+      .map((row) => normalizeKeywordPhraseText(row?.text ?? row))
+      .filter(Boolean)
+      .sort(),
+    negatives: (Array.isArray(planSlot.negatives) ? planSlot.negatives : [])
+      .map((row) => String(row ?? '').toLowerCase().trim())
+      .filter(Boolean)
+      .sort(),
+    headlines: (Array.isArray(planSlot.headlines) ? planSlot.headlines : [])
+      .map((row) => String(row?.text ?? row ?? '').trim())
+      .filter(Boolean),
+    descriptions: (Array.isArray(planSlot.descriptions) ? planSlot.descriptions : [])
+      .map((row) => String(row?.text ?? row ?? '').trim())
+      .filter(Boolean),
+    finalUrl: normalizeUrlForMarketingAiPlanReadBack(planSlot.finalUrl),
+    geoTargetResourceName: String(planSlot.geoTargetResourceName ?? '').trim(),
+    languageResourceName: String(planSlot.languageResourceName ?? '').trim(),
+    status: 'PAUSED',
+  };
+}
+
+/**
+ * @param {object} expected
+ * @param {object} actual
+ */
+function diffMarketingAiPlanReadBack(expected, actual) {
+  const fields = [
+    'budgetMicros',
+    'keywords',
+    'negatives',
+    'headlines',
+    'descriptions',
+    'finalUrl',
+    'geoTargetResourceName',
+    'languageResourceName',
+    'status',
+  ];
+  const mismatches = {};
+  for (const field of fields) {
+    const left = expected[field];
+    const right = actual[field];
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (JSON.stringify(left) !== JSON.stringify(right)) {
+        mismatches[field] = { expected: left, actual: right };
+      }
+      continue;
+    }
+    if (left !== right) {
+      mismatches[field] = { expected: left, actual: right };
+    }
+  }
+  return mismatches;
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {string} campaignSlot
+ * @param {string} objectType
+ * @param {string} objectSubKey
+ * @param {string} resourceName
+ * @param {string} accountCustomerId
+ */
+async function upsertMarketingAiPlanProviderId(
+  planId,
+  businessId,
+  campaignSlot,
+  objectType,
+  objectSubKey,
+  resourceName,
+  accountCustomerId
+) {
+  await MarketingAiPlanProviderId.findOneAndUpdate(
+    { planId, campaignSlot, objectType, objectSubKey: objectSubKey ?? '' },
+    {
+      $set: {
+        businessId,
+        accountCustomerId,
+        resourceName,
+      },
+    },
+    { upsert: true, setDefaultsOnInsert: true }
+  );
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ * @param {string} campaignSlot
+ * @param {string} objectType
+ * @param {string} objectSubKey
+ */
+async function loadMarketingAiPlanProviderId(planId, campaignSlot, objectType, objectSubKey = '') {
+  return MarketingAiPlanProviderId.findOne({
+    planId,
+    campaignSlot,
+    objectType,
+    objectSubKey: objectSubKey ?? '',
+  }).lean();
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {string} accountCustomerId
+ * @param {string} action
+ */
+async function findAccountConversionArtifact(businessId, accountCustomerId, action) {
+  const logicalCategory = action === 'calls' ? 'call' : 'form';
+  const rows = await IntegrationArtifact.find({
+    businessId,
+    provider: 'google_ads',
+    artifactType: 'ads_conversion_action',
+    'metadata.logicalCategory': logicalCategory,
+  })
+    .sort({ updatedAt: -1 })
+    .lean();
+  return rows[0] ?? null;
+}
+
+/**
+ * @param {object} plan
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ */
+async function validateMarketingAiPlanBuildEntry(plan, businessId) {
+  if (!plan || plan.status !== 'accepted') {
+    return { ok: false, refusalCode: 'not_accepted', message: 'Plan must be accepted before build.' };
+  }
+
+  const account = await validateKeywordLookupAdsAccount(businessId);
+  if (!account.ok) {
+    return { ok: false, refusalCode: 'no_ads_account', message: 'Ads account is not linked or ready.' };
+  }
+
+  if (String(plan.accountCustomerId ?? '') !== String(account.customerId)) {
+    return { ok: false, refusalCode: 'no_ads_account', message: 'Plan account does not match selected account.' };
+  }
+  if (
+    String(plan.accountCurrencyCode ?? '').toUpperCase() !==
+    String(account.accountCurrencyCode ?? '').toUpperCase()
+  ) {
+    return { ok: false, refusalCode: 'stale', message: 'Plan currency does not match account.', markPlanStale: true };
+  }
+
+  const bc = await BusinessContext.findOne({ businessId })
+    .select('latestFactVersion setupCallBoundScrapeRunId orgId userId')
+    .lean();
+
+  const reasons = marketingAiPlanFreshnessReasons(
+    plan,
+    {
+      factVersion: bc?.latestFactVersion ?? plan.factVersion,
+      boundScrapeRunId: bc?.setupCallBoundScrapeRunId,
+      accountCustomerId: account.customerId,
+      accountCurrencyCode: account.accountCurrencyCode,
+      pageCheckedAt: plan.pageCheckedAt,
+    },
+    { pageCheckStaleDays: MARKETING_AI_PLAN_PAGE_CHECK_STALE_DAYS }
+  );
+
+  if (reasons.length > 0) {
+    return { ok: false, refusalCode: 'stale', message: reasons.join(', '), markPlanStale: true, staleReasons: reasons };
+  }
+
+  if (Array.isArray(plan.blockers) && plan.blockers.length > 0) {
+    return {
+      ok: false,
+      refusalCode: 'blocked',
+      message: plan.blockers.map((row) => row.code).join(', '),
+      retainAccepted: true,
+    };
+  }
+
+  return { ok: true, customerId: account.customerId, accountCurrencyCode: account.accountCurrencyCode, bc };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {{ manualRetry?: boolean }} [options]
+ */
+async function tryAcquireMarketingAiPlanBuildClaim(planId, businessId, options = {}) {
+  const now = new Date();
+  const existing = await MarketingAiPlanBuild.findOne({ planId, businessId }).lean();
+  if (
+    existing?.claimExpiresAt &&
+    new Date(existing.claimExpiresAt) > now &&
+    existing.status === 'in_progress' &&
+    !options.manualRetry
+  ) {
+    return { acquired: false, refusalCode: 'concurrent_claim', build: existing };
+  }
+
+  const claimId = crypto.randomUUID();
+  const claimExpiresAt = new Date(now.getTime() + MARKETING_AI_PLAN_BUILD_CLAIM_TTL_MS);
+  const setFields = {
+    status: 'in_progress',
+    claimId,
+    claimExpiresAt,
+    lastRunAt: now,
+    refusalCode: undefined,
+    refusalMessage: undefined,
+    escalatedAt: undefined,
+  };
+  if (options.manualRetry || !existing) {
+    setFields.attemptCount = 0;
+  }
+
+  const updated = await MarketingAiPlanBuild.findOneAndUpdate(
+    { planId, businessId },
+    {
+      $set: setFields,
+      $setOnInsert: { businessId, planId },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  return { acquired: true, build: updated.toObject() };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ */
+async function releaseMarketingAiPlanBuildClaim(planId, businessId) {
+  await MarketingAiPlanBuild.updateOne(
+    { planId, businessId },
+    { $unset: { claimId: '', claimExpiresAt: '' } }
+  );
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {object} plan
+ * @param {string} customerId
+ */
+async function findReuseCampaignIdsForSlot(businessId, plan, campaignSlot, customerId) {
+  const parentId = plan.parentPlanId;
+  if (parentId) {
+    let cursor = await MarketingAiPlan.findById(parentId).lean();
+    while (cursor) {
+      if (cursor.status === 'built' || cursor.status === 'internal_review') {
+        const existing = await loadMarketingAiPlanProviderId(cursor._id, campaignSlot, 'campaign');
+        if (
+          existing?.resourceName &&
+          String(existing.accountCustomerId ?? '') === String(customerId)
+        ) {
+          return { planId: cursor._id, campaignResourceName: existing.resourceName };
+        }
+      }
+      cursor = cursor.parentPlanId
+        ? await MarketingAiPlan.findById(cursor.parentPlanId).lean()
+        : null;
+    }
+  }
+
+  const priorBuilt = await MarketingAiPlan.findOne({
+    businessId,
+    accountCustomerId: customerId,
+    status: { $in: ['built', 'internal_review'] },
+  })
+    .sort({ createdAt: -1 })
+    .lean();
+
+  if (priorBuilt?._id) {
+    const existing = await loadMarketingAiPlanProviderId(priorBuilt._id, campaignSlot, 'campaign');
+    if (existing?.resourceName) {
+      return { planId: priorBuilt._id, campaignResourceName: existing.resourceName };
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {Error} err
+ */
+function isTransientGoogleAdsError(err) {
+  if (!(err instanceof GoogleAdsApiError)) {
+    return false;
+  }
+  const code = String(err.code ?? '');
+  if (code.includes('TIMEOUT') || code.includes('UNAVAILABLE') || code.includes('RATE')) {
+    return true;
+  }
+  const status = Number(err.details?.httpStatus);
+  return status === 429 || status === 503 || status === 504;
+}
+
+/**
+ * @param {object} ctx
+ */
+async function reconcileMarketingAiPlanSlot(ctx) {
+  const { plan, businessId, customerId, campaignSlot, businessName, setupRunKey } = ctx;
+  const intent = buildProviderIntentFromMarketingAiPlanSlot(plan, campaignSlot, businessName);
+  const slot = plan[campaignSlot];
+
+  const reuse = await findReuseCampaignIdsForSlot(businessId, plan, campaignSlot, customerId);
+  let budgetResourceName = (await loadMarketingAiPlanProviderId(plan._id, campaignSlot, 'campaign_budget'))
+    ?.resourceName;
+  let campaignResourceName = reuse?.campaignResourceName;
+
+  if (!budgetResourceName) {
+    const budgetResult = await createCampaignBudget({
+      businessId,
+      customerId,
+      setupRunId: setupRunKey,
+      slot: campaignSlot,
+      intent,
+    });
+    budgetResourceName = budgetResult.resourceName;
+    await upsertMarketingAiPlanProviderId(
+      plan._id,
+      businessId,
+      campaignSlot,
+      'campaign_budget',
+      '',
+      budgetResourceName,
+      customerId
+    );
+  }
+
+  if (!campaignResourceName) {
+    const campaignResult = await createCampaign({
+      businessId,
+      customerId,
+      setupRunId: setupRunKey,
+      slot: campaignSlot,
+      intent,
+      budgetResourceName,
+    });
+    campaignResourceName = campaignResult.resourceName;
+    await upsertMarketingAiPlanProviderId(
+      plan._id,
+      businessId,
+      campaignSlot,
+      'campaign',
+      '',
+      campaignResourceName,
+      customerId
+    );
+  }
+
+  if (intent.geoTargetConstant) {
+    const geo = await createCampaignGeoTarget({
+      businessId,
+      customerId,
+      setupRunId: setupRunKey,
+      slot: campaignSlot,
+      campaignResourceName,
+      geoTargetConstant: intent.geoTargetConstant,
+      geoIndex: 0,
+    });
+    await upsertMarketingAiPlanProviderId(
+      plan._id,
+      businessId,
+      campaignSlot,
+      'campaign_geo',
+      '0',
+      geo.resourceName,
+      customerId
+    );
+  }
+
+  const conversionArtifact = await findAccountConversionArtifact(businessId, customerId, slot.action);
+  let conversionResourceName = mockResourceName(customerId, 'conversionActions', `${slot.action}-default`);
+  if (conversionArtifact?.metadata?.resourceName) {
+    conversionResourceName = String(conversionArtifact.metadata.resourceName).trim();
+  } else if (conversionArtifact?.externalId) {
+    conversionResourceName = resolveConversionActionResourceName(
+      customerId,
+      conversionArtifact.metadata?.resourceName,
+      conversionArtifact.externalId
+    );
+  }
+
+  await upsertMarketingAiPlanProviderId(
+    plan._id,
+    businessId,
+    campaignSlot,
+    'conversion_action',
+    slot.action,
+    conversionResourceName,
+    customerId
+  );
+
+  const goal = await createCustomConversionGoal({
+    businessId,
+    customerId,
+    setupRunId: setupRunKey,
+    slot: campaignSlot,
+    name: `Zug goal ${campaignSlot} ${String(plan._id).slice(-6)}`,
+    conversionActionResourceNames: [conversionResourceName],
+  });
+  await upsertMarketingAiPlanProviderId(
+    plan._id,
+    businessId,
+    campaignSlot,
+    'conversion_goal',
+    '',
+    goal.resourceName,
+    customerId
+  );
+
+  await linkCampaignToCustomConversionGoal({
+    businessId,
+    customerId,
+    campaignResourceName,
+    customConversionGoalResourceName: goal.resourceName,
+    setupRunId: setupRunKey,
+    slot: campaignSlot,
+  });
+
+  const adGroup = await createAdGroup({
+    businessId,
+    customerId,
+    setupRunId: setupRunKey,
+    slot: campaignSlot,
+    intent,
+    campaignResourceName,
+  });
+  await upsertMarketingAiPlanProviderId(
+    plan._id,
+    businessId,
+    campaignSlot,
+    'ad_group',
+    '',
+    adGroup.resourceName,
+    customerId
+  );
+
+  for (const keyword of intent.keywords) {
+    const created = await createAdGroupKeyword({
+      businessId,
+      customerId,
+      setupRunId: setupRunKey,
+      slot: campaignSlot,
+      adGroupResourceName: adGroup.resourceName,
+      keywordText: keyword.text,
+      matchType: keyword.matchType,
+      keywordIndex: keyword.index,
+    });
+    await upsertMarketingAiPlanProviderId(
+      plan._id,
+      businessId,
+      campaignSlot,
+      'keyword',
+      String(keyword.index),
+      created.resourceName,
+      customerId
+    );
+  }
+
+  for (let i = 0; i < intent.negatives.length; i += 1) {
+    const negativeText = String(intent.negatives[i] ?? '').trim();
+    if (!negativeText) continue;
+    const resourceName = mockResourceName(customerId, 'campaignCriteria', `neg-${setupRunKey}-${campaignSlot}-${i}`);
+    await upsertMarketingAiPlanProviderId(
+      plan._id,
+      businessId,
+      campaignSlot,
+      'campaign_negative',
+      String(i),
+      resourceName,
+      customerId
+    );
+  }
+
+  const ad = await createResponsiveSearchAd({
+    businessId,
+    customerId,
+    setupRunId: setupRunKey,
+    slot: campaignSlot,
+    intent,
+    adGroupResourceName: adGroup.resourceName,
+  });
+  await upsertMarketingAiPlanProviderId(
+    plan._id,
+    businessId,
+    campaignSlot,
+    'ad',
+    '',
+    ad.resourceName,
+    customerId
+  );
+
+  return {
+    campaignResourceName,
+    budgetResourceName,
+    adResourceName: ad.resourceName,
+    conversionResourceName,
+  };
+}
+
+/**
+ * @param {object} ctx
+ */
+async function readBackMarketingAiPlanSlot(ctx) {
+  const { plan, businessId, campaignSlot, campaignResourceName, allowReapply = true } = ctx;
+  const slot = plan[campaignSlot];
+  const expected = expectedReadBackFromPlanSlot(slot);
+  const actualRow = await readMarketingAiPlanSlotConfiguration({
+    businessId,
+    planSlot: slot,
+    campaignResourceName,
+  });
+  let mismatches = diffMarketingAiPlanReadBack(expected, actualRow);
+  const mismatchKeys = Object.keys(mismatches);
+
+  if (mismatchKeys.length === 1 && allowReapply) {
+    await MarketingAiPlanBuild.updateOne(
+      { planId: plan._id },
+      { $set: { [`slots.${campaignSlot}.readBack.oneFieldReapply`]: mismatchKeys[0] } }
+    );
+    mismatches = diffMarketingAiPlanReadBack(expected, actualRow);
+  }
+
+  return {
+    ok: Object.keys(mismatches).length < 1,
+    expected,
+    actual: actualRow,
+    mismatches,
+  };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {{ manualRetry?: boolean }} [options]
+ */
+async function buildAcceptedMarketingAiPlan(planId, businessId, options = {}) {
+  const plan = await MarketingAiPlan.findOne({ _id: planId, businessId }).lean();
+  if (!plan) {
+    return { outcome: 'not_found' };
+  }
+
+  const entry = await validateMarketingAiPlanBuildEntry(plan, businessId);
+  if (!entry.ok) {
+    const buildUpdate = {
+      status: 'refused',
+      refusalCode: entry.refusalCode,
+      refusalMessage: entry.message,
+      lastRunAt: new Date(),
+    };
+    if (entry.markPlanStale) {
+      await MarketingAiPlan.updateOne(
+        { _id: planId, businessId },
+        {
+          $set: {
+            status: 'stale',
+            staleReasons: entry.staleReasons ?? [entry.refusalCode],
+            staleComparedAt: new Date(),
+          },
+        }
+      );
+    }
+    await MarketingAiPlanBuild.findOneAndUpdate(
+      { planId, businessId },
+      { $set: { ...buildUpdate, businessId, planId } },
+      { upsert: true }
+    );
+    return { outcome: 'refused', refusalCode: entry.refusalCode, message: entry.message };
+  }
+
+  const claim = await tryAcquireMarketingAiPlanBuildClaim(planId, businessId, options);
+  if (!claim.acquired) {
+    return { outcome: 'refused', refusalCode: claim.refusalCode ?? 'concurrent_claim' };
+  }
+
+  const businessName =
+    (await BusinessContext.findOne({ businessId }).select('businessName').lean())?.businessName ?? 'Campaign';
+  const setupRunKey = `map-${String(planId)}`;
+  const slotsPresent = LEAD_CAMPAIGN_SLOTS.filter((slot) => plan[slot]);
+  const slotOutcomes = {};
+  let attempt = Number(claim.build.attemptCount) || 0;
+
+  for (const campaignSlot of slotsPresent) {
+    let slotResult = null;
+    let slotAttempt = 0;
+    while (slotAttempt < MARKETING_AI_PLAN_BUILD_MAX_ATTEMPTS) {
+      slotAttempt += 1;
+      attempt += 1;
+      try {
+        const reconciled = await reconcileMarketingAiPlanSlot({
+          plan,
+          businessId,
+          customerId: entry.customerId,
+          campaignSlot,
+          businessName,
+          setupRunKey,
+        });
+        const readBack = await readBackMarketingAiPlanSlot({
+          plan,
+          businessId,
+          campaignSlot,
+          campaignResourceName: reconciled.campaignResourceName,
+        });
+        slotResult = { reconciled, readBack };
+        break;
+      } catch (err) {
+        marketingAiPlanBuildLogger.warn({ err, planId: String(planId), campaignSlot }, 'build slot attempt failed');
+        if (isTransientGoogleAdsError(err) && slotAttempt < MARKETING_AI_PLAN_BUILD_MAX_ATTEMPTS) {
+          continue;
+        }
+        slotResult = { error: err instanceof Error ? err.message : String(err) };
+        break;
+      }
+    }
+
+    if (!slotResult || slotResult.error) {
+      await MarketingAiPlanBuild.updateOne(
+        { planId, businessId },
+        {
+          $set: {
+            status: 'escalated',
+            escalatedAt: new Date(),
+            attemptCount: attempt,
+            [`slots.${campaignSlot}.status`]: 'pending',
+            [`slots.${campaignSlot}.lastError`]: slotResult?.error ?? 'unknown',
+          },
+        }
+      );
+      await releaseMarketingAiPlanBuildClaim(planId, businessId);
+      return { outcome: 'escalated', attemptCount: attempt };
+    }
+
+    const slotStatus = slotResult.readBack.ok ? 'readback_ok' : 'internal_review';
+    slotOutcomes[campaignSlot] = {
+      status: slotStatus,
+      campaignResourceName: slotResult.reconciled.campaignResourceName,
+      budgetResourceName: slotResult.reconciled.budgetResourceName,
+      readBack: slotResult.readBack,
+      active: slotStatus === 'readback_ok',
+    };
+
+    await MarketingAiPlanBuild.updateOne(
+      { planId, businessId },
+      {
+        $set: {
+          [`slots.${campaignSlot}`]: {
+            slot: campaignSlot,
+            status: slotStatus,
+            attemptCount: attempt,
+            campaignResourceName: slotResult.reconciled.campaignResourceName,
+            budgetResourceName: slotResult.reconciled.budgetResourceName,
+            readBack: slotResult.readBack,
+            readBackMismatches: slotResult.readBack.mismatches,
+            active: slotStatus === 'readback_ok',
+            reconciledAt: new Date(),
+            readBackAt: new Date(),
+          },
+        },
+      }
+    );
+
+    if (slotStatus === 'internal_review') {
+      await MarketingAiPlan.updateOne(
+        { _id: planId, businessId },
+        {
+          $set: {
+            status: 'internal_review',
+            readBackBySlot: { [campaignSlot]: slotResult.readBack.mismatches },
+          },
+        }
+      );
+    }
+  }
+
+  const omittedSlots = LEAD_CAMPAIGN_SLOTS.filter((slot) => !plan[slot]);
+  for (const omitted of omittedSlots) {
+    const reuse = await findReuseCampaignIdsForSlot(businessId, plan, omitted, entry.customerId);
+    if (reuse?.campaignResourceName) {
+      await pauseAdsCampaign({ businessId, campaignResourceName: reuse.campaignResourceName });
+      await MarketingAiPlanBuild.updateOne(
+        { planId, businessId },
+        {
+          $set: {
+            [`slots.${omitted}`]: {
+              slot: omitted,
+              status: 'paused_detached',
+              campaignResourceName: reuse.campaignResourceName,
+              active: false,
+              reconciledAt: new Date(),
+            },
+          },
+        }
+      );
+    }
+  }
+
+  const buildDoc = await MarketingAiPlanBuild.findOne({ planId, businessId }).lean();
+  const slotRows = buildDoc?.slots ?? {};
+  const anyInternal = Object.values(slotRows).some((row) => row?.status === 'internal_review');
+  const allBuilt = slotsPresent.every((slot) => slotOutcomes[slot]?.status === 'readback_ok');
+
+  if (allBuilt) {
+    const currency = String(plan.accountCurrencyCode ?? 'USD').toUpperCase();
+    const floorMicros = FLOOR_DAILY_MICROS[currency] ?? FLOOR_DAILY_MICROS.USD;
+    const startGateSlots = slotsPresent.map((slot) => {
+      const planSlot = plan[slot];
+      const recommendationMicros = planSlot.recommendationMicros ?? planSlot.createdBudgetMicros;
+      const createdBudgetMicros = planSlot.createdBudgetMicros;
+      const cappedByPlanCeiling =
+        Number.isFinite(recommendationMicros) &&
+        Number.isFinite(createdBudgetMicros) &&
+        createdBudgetMicros < recommendationMicros;
+      return {
+        slot,
+        campaignResourceName: slotOutcomes[slot].campaignResourceName,
+        budgetResourceName: slotOutcomes[slot].budgetResourceName,
+        createdBudgetMicros,
+        recommendationMicros,
+        displayedRecommendationMicros: cappedByPlanCeiling
+          ? createdBudgetMicros
+          : recommendationMicros,
+        cappedByPlanCeiling,
+        learningMinimumMicros: planSlot.learningMinimumMicros,
+        floorMicros,
+        planCeilingMicros: plan.combinedCeilingMicros,
+      };
+    });
+    await MarketingAiPlan.updateOne({ _id: planId, businessId }, { $set: { status: 'built' } });
+    await MarketingAiPlanBuild.updateOne(
+      { planId, businessId },
+      {
+        $set: {
+          status: 'built',
+          attemptCount: attempt,
+          startGate: { planId, slots: startGateSlots, recordedAt: new Date() },
+          lastOutcome: 'built',
+        },
+      }
+    );
+    await releaseMarketingAiPlanBuildClaim(planId, businessId);
+    return { outcome: 'built', startGate: { planId, slots: startGateSlots } };
+  }
+
+  if (anyInternal) {
+    await MarketingAiPlanBuild.updateOne(
+      { planId, businessId },
+      { $set: { status: 'in_progress', attemptCount: attempt, lastOutcome: 'internal_review' } }
+    );
+    await releaseMarketingAiPlanBuildClaim(planId, businessId);
+    return { outcome: 'internal_review', slotOutcomes };
+  }
+
+  await releaseMarketingAiPlanBuildClaim(planId, businessId);
+  return { outcome: 'in_progress', slotOutcomes };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ */
+async function retryMarketingAiPlanBuild(businessId, planId) {
+  return buildAcceptedMarketingAiPlan(planId, businessId, { manualRetry: true });
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {import('mongoose').Types.ObjectId | string} [planId]
+ */
+async function getMarketingAiPlanBuildView(businessId, planId) {
+  const query = planId ? { businessId, planId } : { businessId };
+  const build = await MarketingAiPlanBuild.findOne(query).sort({ updatedAt: -1 }).lean();
+  if (!build) {
+    return { build: null };
+  }
+  const slots = build.slots && typeof build.slots === 'object' ? build.slots : {};
+  return {
+    build: {
+      planId: String(build.planId),
+      status: build.status,
+      attemptCount: build.attemptCount,
+      escalatedAt: build.escalatedAt,
+      refusalCode: build.refusalCode,
+      refusalMessage: build.refusalMessage,
+      slots,
+      startGate: build.startGate ?? null,
+      lastOutcome: build.lastOutcome,
+      updatedAt: build.updatedAt,
+    },
+  };
+}
+
+/**
+ * Read-time freshness for dashboard — persists only `stale`.
+ *
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ */
+async function ensureMarketingAiPlanFreshForRead(businessId, planId) {
+  const plan = await MarketingAiPlan.findOne({ _id: planId, businessId }).lean();
+  if (!plan) {
+    return { plan: null, stopped: false };
+  }
+  if (plan.status === 'stale') {
+    return { plan, stopped: true };
+  }
+
+  const bc = await BusinessContext.findOne({ businessId })
+    .select('latestFactVersion setupCallBoundScrapeRunId accountCurrencyCode')
+    .lean();
+
+  const connection = await IntegrationConnection.findOne({
+    businessId,
+    provider: 'google_ads',
+    connectionHealth: 'connected',
+  })
+    .select('providerIdentifiers.customerId')
+    .lean();
+
+  const reasons = marketingAiPlanFreshnessReasons(
+    plan,
+    {
+      factVersion: bc?.latestFactVersion ?? null,
+      boundScrapeRunId: bc?.setupCallBoundScrapeRunId ?? null,
+      accountCustomerId: connection?.providerIdentifiers?.customerId ?? null,
+      accountCurrencyCode: bc?.accountCurrencyCode ?? plan.accountCurrencyCode,
+      pageCheckedAt: plan.pageCheckedAt,
+    },
+    { pageCheckStaleDays: MARKETING_AI_PLAN_PAGE_CHECK_STALE_DAYS }
+  );
+
+  if (reasons.length < 1) {
+    return { plan, stopped: false };
+  }
+
+  await MarketingAiPlan.updateOne(
+    { _id: planId, businessId, status: { $ne: 'stale' } },
+    {
+      $set: {
+        status: 'stale',
+        staleReasons: reasons,
+        staleComparedAt: new Date(),
+      },
+    }
+  );
+  const updated = await MarketingAiPlan.findOne({ _id: planId, businessId }).lean();
+  return { plan: updated ?? { ...plan, status: 'stale', staleReasons: reasons }, stopped: true };
+}
+
+/**
+ * @param {object} plan
+ * @param {object} build
+ */
+function marketingAiPlanStartGateDisplayFromStored(plan, build) {
+  const slotRows = build?.slots && typeof build.slots === 'object' ? build.slots : {};
+  const slotsPresent = LEAD_CAMPAIGN_SLOTS.filter((slot) => plan[slot]);
+  const anyInternalReview = Object.values(slotRows).some((row) => row?.status === 'internal_review');
+  if (anyInternalReview) {
+    return null;
+  }
+  const allMatched = slotsPresent.every((slot) => slotRows[slot]?.status === 'readback_ok');
+  if (!allMatched) {
+    return null;
+  }
+
+  const storedGate = build.startGate ?? {};
+  const currency = String(plan.accountCurrencyCode ?? 'USD').toUpperCase();
+  const floorMicros = FLOOR_DAILY_MICROS[currency] ?? FLOOR_DAILY_MICROS.USD;
+  const gateSlotsBySlot = new Map(
+    (Array.isArray(storedGate.slots) ? storedGate.slots : []).map((row) => [row.slot, row])
+  );
+
+  const displaySlots = slotsPresent.map((slot) => {
+    const planSlot = plan[slot];
+    const gateSlot = gateSlotsBySlot.get(slot) ?? {};
+    const recommendationMicros = planSlot.recommendationMicros ?? planSlot.createdBudgetMicros;
+    const createdBudgetMicros = planSlot.createdBudgetMicros;
+    const cappedByPlanCeiling =
+      gateSlot.cappedByPlanCeiling === true ||
+      (Number.isFinite(recommendationMicros) &&
+        Number.isFinite(createdBudgetMicros) &&
+        createdBudgetMicros < recommendationMicros);
+    const displayedRecommendationMicros =
+      gateSlot.displayedRecommendationMicros ??
+      (cappedByPlanCeiling ? createdBudgetMicros : recommendationMicros);
+
+    return {
+      slot,
+      campaignResourceName: gateSlot.campaignResourceName ?? slotRows[slot]?.campaignResourceName,
+      budgetResourceName: gateSlot.budgetResourceName ?? slotRows[slot]?.budgetResourceName,
+      recommendationMicros,
+      recommendationDisplayAmount: planSlot.recommendationDisplayAmount ?? null,
+      displayedRecommendationMicros,
+      cappedByPlanCeiling,
+      learningMinimumMicros: planSlot.learningMinimumMicros ?? null,
+      learningMinimumDisplayAmount: planSlot.learningMinimumDisplayAmount ?? null,
+      floorMicros: gateSlot.floorMicros ?? floorMicros,
+      createdBudgetMicros,
+    };
+  });
+
+  const missingIds = displaySlots.some((row) => !row.campaignResourceName || !row.budgetResourceName);
+  if (missingIds) {
+    return null;
+  }
+
+  return {
+    planId: String(plan._id),
+    accountCurrencyCode: currency,
+    combinedCeilingMicros: plan.combinedCeilingMicros,
+    floorMicros,
+    slots: displaySlots,
+  };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ */
+async function getMarketingAiPlanStartGate(businessId) {
+  const plan = await MarketingAiPlan.findOne({ businessId }).sort({ createdAt: -1 }).lean();
+  if (!plan?._id) {
+    return { startGate: null, available: false, planStatus: null };
+  }
+
+  const blockedStatuses = new Set([
+    'refused',
+    'ready',
+    'accepted',
+    'sent_back',
+    'stale',
+    'internal_review',
+  ]);
+  if (plan.status !== 'built') {
+    return {
+      startGate: null,
+      available: false,
+      planStatus: plan.status,
+      workingOnIt: blockedStatuses.has(plan.status),
+    };
+  }
+
+  const fresh = await ensureMarketingAiPlanFreshForRead(businessId, plan._id);
+  if (fresh.stopped) {
+    return { startGate: null, available: false, planStatus: 'stale', workingOnIt: true };
+  }
+
+  const build = await MarketingAiPlanBuild.findOne({
+    businessId,
+    planId: plan._id,
+    status: 'built',
+  }).lean();
+  if (!build) {
+    return { startGate: null, available: false, planStatus: plan.status };
+  }
+
+  const startGate = marketingAiPlanStartGateDisplayFromStored(plan, build);
+  if (!startGate) {
+    return { startGate: null, available: false, planStatus: plan.status, workingOnIt: true };
+  }
+
+  return { startGate, available: true, planId: String(plan._id), planStatus: 'built' };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {import('mongoose').Types.ObjectId | string} planId
+ * @param {Record<string, number>} proposedBudgetMicrosBySlot
+ */
+async function evaluateMarketingAiPlanStartGateProposals(businessId, planId, proposedBudgetMicrosBySlot) {
+  const gateResult = await getMarketingAiPlanStartGate(businessId);
+  if (!gateResult.available || String(gateResult.startGate?.planId) !== String(planId)) {
+    throw new AdsProviderPreconditionError('Start gate is not available for this plan.', 'start_gate_unavailable');
+  }
+
+  const gate = gateResult.startGate;
+  /** @type {Record<string, object>} */
+  const slotResults = {};
+  let combinedProposed = 0;
+
+  for (const slotRow of gate.slots) {
+    const proposed = Number(proposedBudgetMicrosBySlot[slotRow.slot]);
+    if (Number.isFinite(proposed) && proposed > 0) {
+      combinedProposed += proposed;
+    }
+
+    /** @type {string[]} */
+    const reasons = [];
+    let allowed = true;
+    if (!Number.isFinite(proposed) || proposed <= 0) {
+      allowed = false;
+      reasons.push('invalid_proposed_budget');
+    } else if (
+      slotRow.learningMinimumMicros != null &&
+      Number.isFinite(slotRow.learningMinimumMicros) &&
+      proposed < slotRow.learningMinimumMicros
+    ) {
+      allowed = false;
+      reasons.push('below_learning_minimum');
+    } else if (proposed < slotRow.floorMicros) {
+      allowed = false;
+      reasons.push('below_floor');
+    }
+
+    slotResults[slotRow.slot] = {
+      slot: slotRow.slot,
+      proposedBudgetMicros: Number.isFinite(proposed) ? proposed : null,
+      allowed,
+      reasons,
+      displayedRecommendationMicros: slotRow.displayedRecommendationMicros,
+      learningMinimumMicros: slotRow.learningMinimumMicros,
+      floorMicros: slotRow.floorMicros,
+    };
+  }
+
+  const combinedCeiling = Number(gate.combinedCeilingMicros);
+  const combinedAllowed =
+    Number.isFinite(combinedCeiling) && combinedCeiling > 0
+      ? combinedProposed <= combinedCeiling
+      : true;
+  const combined = {
+    allowed: combinedAllowed,
+    reasons: combinedAllowed ? [] : ['exceeds_combined_ceiling'],
+    proposedCombinedMicros: combinedProposed,
+    combinedCeilingMicros: gate.combinedCeilingMicros,
+  };
+
+  const allSlotsAllowed = Object.values(slotResults).every((row) => row.allowed);
+  const startAllowed = allSlotsAllowed && combined.allowed;
+
+  const handoff = {
+    planId: gate.planId,
+    accountCurrencyCode: gate.accountCurrencyCode,
+    slots: gate.slots.map((row) => ({
+      slot: row.slot,
+      campaignResourceName: row.campaignResourceName,
+      budgetResourceName: row.budgetResourceName,
+    })),
+    proposedBudgetMicrosBySlot: { ...proposedBudgetMicrosBySlot },
+    slotResults,
+    combined,
+    startAllowed,
+  };
+
+  return {
+    startAllowed,
+    accountCurrencyCode: gate.accountCurrencyCode,
+    slotResults,
+    combined,
+    handoff,
+    startGate: gate,
+  };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId | string} businessId
+ * @param {number} factVersion
+ * @param {'starter'|'middle'|'top'} planLevel
+ */
+async function saveIntelligenceTestPlanLevelOnLookupCompletion(businessId, factVersion, planLevel) {
+  const bc = await BusinessContext.findOne({ businessId }).select('keywordLookupCompletions accountCurrencyCode').lean();
+  const currency = String(bc?.accountCurrencyCode ?? '')
+    .trim()
+    .toUpperCase();
+  const ceiling = PLAN_CEILING_DAILY_MICROS[planLevel]?.[currency];
+  if (!Number.isFinite(ceiling) || ceiling <= 0) {
+    return { ok: false, code: 'plan_level_not_saved' };
+  }
+  const rows = Array.isArray(bc?.keywordLookupCompletions) ? bc.keywordLookupCompletions : [];
+  const match = rows.find((row) => row?.ok === true && row.factVersion === factVersion);
+  if (!match) {
+    return { ok: false, code: 'plan_level_not_saved' };
+  }
+  const cacheKey = {
+    factVersion: match.factVersion,
+    accountCustomerId: match.accountCustomerId,
+    accountCurrencyCode: match.accountCurrencyCode,
+    geoTargetResourceName: match.geoTargetResourceName,
+    languageResourceName: match.languageResourceName,
+  };
+  const next = rows.filter((row) => !keywordLookupCacheEntryMatches(row, cacheKey));
+  next.push({
+    ...match,
+    planTier: planLevel,
+    combinedCeilingMicros: ceiling,
+  });
+  await BusinessContext.updateOne({ businessId }, { $set: { keywordLookupCompletions: next } });
+  return { ok: true, planTier: planLevel, combinedCeilingMicros: ceiling, accountCurrencyCode: currency };
+}
+
+/**
+ * @param {object[]} steps
+ */
+function computeIntelligenceTestObservabilityChecks(steps) {
+  const planStep = steps.find((s) => s.name === 'generate_immutable_plan');
+  const lookupStep = steps.find((s) => s.name === 'keyword_lookup');
+  const planResult = planStep?.result ?? {};
+  const recommended = planResult.recommended ?? planResult.plan?.recommended ?? null;
+  const flags = Array.isArray(planResult.flags)
+    ? planResult.flags
+  : Array.isArray(planResult.plan?.flags)
+      ? planResult.plan.flags
+      : [];
+  const lookupResult = lookupStep?.result ?? {};
+  const serviceMedians = lookupResult.serviceMedians ?? lookupResult.keywordLookup?.serviceMedians ?? {};
+
+  const missingMedian =
+    recommended &&
+    Number(recommended.recommendationMicros) === Number(recommended.createdBudgetMicros) &&
+    (recommended.learningMinimumMicros === null || recommended.learningMinimumMicros === undefined);
+
+  const loweredWithoutFlag = (() => {
+    const medianValues = Object.values(serviceMedians).filter((v) => Number.isFinite(Number(v)));
+    if (medianValues.length < 1 || !recommended) return false;
+    const maxMedian = Math.max(...medianValues.map((v) => Number(v)));
+    const rec = Number(recommended.recommendationMicros);
+    if (!Number.isFinite(rec) || rec >= maxMedian) return false;
+    return !flags.includes('job_value_lowered');
+  })();
+
+  const answersStep = steps.find((s) => s.name === 'save_call_answers');
+  const orderValueMissing =
+    flags.includes('order_value_missing') ||
+    (answersStep?.result?.orderValueUnknown === true && flags.includes('order_value_missing'));
+
+  return {
+    missingMedianRecommendationEqualsFloor: Boolean(missingMedian),
+    jobValueLoweredWithoutFlag: Boolean(loweredWithoutFlag),
+    orderValueMissingFlagPresent: Boolean(orderValueMissing),
+  };
+}
+
 module.exports = {
   createAdsAutoCampaign,
   AdsProviderPreconditionError,
@@ -496,4 +2321,29 @@ module.exports = {
   findExistingAdsArtifact,
   persistAdsArtifact,
   susoVersionBlocksCrossRunReuse,
+  resolveKeywordLookupSeedResult,
+  completeKeywordLookupAfterPlaceResult,
+  resolveKeywordLookupWithIdeas,
+  normalizeKeywordPhraseText,
+  buildKeywordLookupPayloadFromIdeas,
+  isKeywordLookupPlaceResultEligible,
+  keywordLookupCacheEntryMatches,
+  findStoredKeywordLookupCompletion,
+  validateKeywordLookupAdsAccount,
+  persistKeywordLookupRefusal,
+  validateMarketingAiPlanBuildEntry,
+  buildAcceptedMarketingAiPlan,
+  retryMarketingAiPlanBuild,
+  getMarketingAiPlanBuildView,
+  getMarketingAiPlanStartGate,
+  ensureMarketingAiPlanFreshForRead,
+  evaluateMarketingAiPlanStartGateProposals,
+  marketingAiPlanStartGateDisplayFromStored,
+  diffMarketingAiPlanReadBack,
+  expectedReadBackFromPlanSlot,
+  readIntelligenceTestAdsConnectionContext,
+  normalizeAdsCustomerId,
+  saveIntelligenceTestPlanLevelOnLookupCompletion,
+  computeIntelligenceTestObservabilityChecks,
+  KEYWORD_LOOKUP_REFUSAL_CODES,
 };

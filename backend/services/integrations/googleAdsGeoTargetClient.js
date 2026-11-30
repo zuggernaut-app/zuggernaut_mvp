@@ -123,6 +123,111 @@ function pickBestGeoSuggestion(suggestions, label, targetCountryCode) {
 }
 
 /**
+ * Strict keyword-lookup mode: one suggestion row only; no ambiguous multi-match pick.
+ *
+ * @param {Array<{ geoTargetConstant?: object, searchTerm?: string }>} suggestions
+ * @param {string} label
+ * @param {string} [targetCountryCode]
+ * @returns {object | null}
+ */
+function pickStrictGeoSuggestion(suggestions, label, targetCountryCode) {
+  const normalizedLabel = normalizeGeoComparable(label);
+  if (!Array.isArray(suggestions) || suggestions.length < 1) {
+    return null;
+  }
+
+  const enabled = suggestions.filter(
+    (row) => !row.geoTargetConstant?.status || row.geoTargetConstant.status === 'ENABLED'
+  );
+  const pool = enabled.length > 0 ? enabled : suggestions;
+  if (pool.length === 1) {
+    return pool[0].geoTargetConstant ?? null;
+  }
+
+  const exactMatches = pool.filter((row) => {
+    const gtc = row.geoTargetConstant ?? {};
+    const name = normalizeGeoComparable(gtc.name);
+    const canonical = normalizeGeoComparable(gtc.canonicalName);
+    return (
+      name === normalizedLabel ||
+      canonical === normalizedLabel ||
+      canonical.startsWith(`${normalizedLabel},`) ||
+      canonical.startsWith(`${normalizedLabel} `)
+    );
+  });
+
+  const candidates = exactMatches.length > 0 ? exactMatches : [];
+  if (candidates.length !== 1) {
+    return null;
+  }
+
+  const gtc = candidates[0].geoTargetConstant ?? {};
+  if (targetCountryCode && gtc.countryCode && gtc.countryCode !== targetCountryCode) {
+    return null;
+  }
+
+  return gtc.resourceName ? gtc : null;
+}
+
+/**
+ * @param {string} languageLabel
+ * @returns {string | null}
+ */
+function languageLabelToCode(languageLabel) {
+  const normalized = normalizeLabelForMatch(languageLabel);
+  if (!normalized) {
+    return null;
+  }
+
+  if (/^[a-z]{2}(-[a-z]{2})?$/.test(normalized)) {
+    return normalized.split('-')[0];
+  }
+
+  /** @type {Record<string, string>} */
+  const byName = {
+    english: 'en',
+    spanish: 'es',
+    french: 'fr',
+    german: 'de',
+    italian: 'it',
+    portuguese: 'pt',
+    dutch: 'nl',
+    japanese: 'ja',
+    korean: 'ko',
+    chinese: 'zh',
+    hindi: 'hi',
+    arabic: 'ar',
+    russian: 'ru',
+    polish: 'pl',
+    turkish: 'tr',
+    swedish: 'sv',
+    danish: 'da',
+    norwegian: 'no',
+    finnish: 'fi',
+  };
+
+  return byName[normalized] ?? null;
+}
+
+/**
+ * @param {string} label
+ */
+function mockLanguageConstantSlug(label) {
+  const slug = normalizeLabelForMatch(label).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return slug || 'unknown';
+}
+
+/**
+ * @param {string} code
+ */
+function buildMockLanguageConstant(code) {
+  const trimmed = String(code ?? '').trim().toLowerCase();
+  return {
+    resourceName: `languageConstants/mock-lang-${mockLanguageConstantSlug(trimmed)}`,
+  };
+}
+
+/**
  * @param {object} geoTargetConstant
  * @param {string} label
  */
@@ -199,7 +304,8 @@ async function resolvePrimaryGeoTargetConstant(ctx) {
     throw new GeoTargetResolutionError('Google Ads customer id is required for geo resolution.');
   }
 
-  const accessToken = await getFreshGoogleAccessToken({ businessId: ctx.businessId, provider: 'google_ads' });
+  const tokenBusinessId = ctx.tokenBusinessId ?? ctx.businessId;
+  const accessToken = await getFreshGoogleAccessToken({ businessId: tokenBusinessId, provider: 'google_ads' });
   let res = await postGeoTargetSuggest(accessToken, customerId, label);
 
   if (res.status === 404) {
@@ -257,9 +363,288 @@ async function resolvePrimaryGeoTargetConstant(ctx) {
   return toResolvedGeoTarget(picked, label);
 }
 
+/**
+ * @param {string} accessToken
+ * @param {string} customerId
+ * @param {string} languageCode
+ */
+async function postLanguageConstantSearch(accessToken, customerId, languageCode) {
+  const url = buildGoogleAdsApiUrl(`customers/${normalizeCustomerId(customerId)}/googleAds:search`);
+  const safeCode = String(languageCode ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+  if (!safeCode) {
+    return { status: 400, data: {} };
+  }
+
+  return axios.post(
+    url,
+    {
+      query: `SELECT language_constant.resource_name, language_constant.code FROM language_constant WHERE language_constant.code = '${safeCode}'`,
+    },
+    {
+      headers: buildGoogleAdsHeaders(accessToken),
+      timeout: getGoogleAdsRequestTimeoutMs(),
+      validateStatus: () => true,
+    }
+  );
+}
+
+/**
+ * Keyword lookup: resolve one trimmed place to geoTargetConstants/{id}; no fallbacks.
+ *
+ * @param {object} ctx
+ * @param {import('mongoose').Types.ObjectId | string} [ctx.businessId]
+ * @param {string} [ctx.customerId]
+ * @param {string} ctx.label
+ * @returns {Promise<{ ok: true, resourceName: string, place: string } | { ok: false, code: 'no_place' }>}
+ */
+async function resolveStrictGeoTargetConstant(ctx) {
+  const place = String(ctx.label ?? '').trim();
+  if (!place) {
+    return { ok: false, code: 'no_place' };
+  }
+
+  if (process.env.GOOGLE_ADS_API_MOCK === 'true') {
+    const mock = buildMockGeoTarget(place);
+    return {
+      ok: true,
+      resourceName: mock.resourceName,
+      place,
+    };
+  }
+
+  if (process.env.GOOGLE_ADS_API_ENABLED !== 'true') {
+    return { ok: false, code: 'no_place' };
+  }
+
+  const customerId = normalizeCustomerId(ctx.customerId);
+  if (!customerId || !ctx.businessId) {
+    return { ok: false, code: 'no_place' };
+  }
+
+  try {
+    const tokenBusinessId = ctx.tokenBusinessId ?? ctx.businessId;
+    const accessToken = await getFreshGoogleAccessToken({ businessId: tokenBusinessId, provider: 'google_ads' });
+    const res = await postGeoTargetSuggest(accessToken, customerId, place);
+
+    if (res.status < 200 || res.status >= 300) {
+      return { ok: false, code: 'no_place' };
+    }
+
+    const suggestions = Array.isArray(res.data?.geoTargetConstantSuggestions)
+      ? res.data.geoTargetConstantSuggestions
+      : [];
+    const picked = pickStrictGeoSuggestion(suggestions, place);
+    if (!picked?.resourceName) {
+      return { ok: false, code: 'no_place' };
+    }
+
+    return {
+      ok: true,
+      resourceName: String(picked.resourceName).trim(),
+      place,
+    };
+  } catch {
+    return { ok: false, code: 'no_place' };
+  }
+}
+
+/**
+ * Keyword lookup: resolve seed language to languageConstants/{id}; country does not choose language.
+ *
+ * @param {object} ctx
+ * @param {import('mongoose').Types.ObjectId | string} [ctx.businessId]
+ * @param {string} [ctx.customerId]
+ * @param {string} ctx.language
+ * @returns {Promise<{ ok: true, resourceName: string } | { ok: false, code: 'no_language' }>}
+ */
+async function resolveStrictLanguageConstant(ctx) {
+  const languageCode = languageLabelToCode(String(ctx.language ?? '').trim());
+  if (!languageCode) {
+    return { ok: false, code: 'no_language' };
+  }
+
+  if (process.env.GOOGLE_ADS_API_MOCK === 'true') {
+    return {
+      ok: true,
+      resourceName: buildMockLanguageConstant(languageCode).resourceName,
+    };
+  }
+
+  if (process.env.GOOGLE_ADS_API_ENABLED !== 'true') {
+    return { ok: false, code: 'no_language' };
+  }
+
+  const customerId = normalizeCustomerId(ctx.customerId);
+  if (!customerId || !ctx.businessId) {
+    return { ok: false, code: 'no_language' };
+  }
+
+  try {
+    const tokenBusinessId = ctx.tokenBusinessId ?? ctx.businessId;
+    const accessToken = await getFreshGoogleAccessToken({ businessId: tokenBusinessId, provider: 'google_ads' });
+    const res = await postLanguageConstantSearch(accessToken, customerId, languageCode);
+
+    if (res.status < 200 || res.status >= 300) {
+      return { ok: false, code: 'no_language' };
+    }
+
+    const results = Array.isArray(res.data?.results) ? res.data.results : [];
+    if (results.length !== 1) {
+      return { ok: false, code: 'no_language' };
+    }
+
+    const resourceName = String(results[0]?.languageConstant?.resourceName ?? '').trim();
+    if (!resourceName) {
+      return { ok: false, code: 'no_language' };
+    }
+
+    return { ok: true, resourceName };
+  } catch {
+    return { ok: false, code: 'no_language' };
+  }
+}
+
+const KEYWORD_IDEAS_PAGE_SIZE = 50;
+
+/**
+ * @param {string[]} seedTexts
+ * @returns {object[]}
+ */
+function buildMockKeywordIdeas(seedTexts) {
+  const seeds = Array.isArray(seedTexts)
+    ? seedTexts.map((t) => String(t ?? '').trim()).filter(Boolean)
+    : [];
+  const ideas = [];
+  let order = 0;
+  for (const seed of seeds) {
+    ideas.push({
+      text: seed,
+      googleOrder: order++,
+      keywordIdeaMetrics: {
+        avgMonthlySearches: 120 - order,
+        averageCpcMicros: 2_500_000,
+        highTopOfPageBidMicros: 4_000_000,
+      },
+    });
+    ideas.push({
+      text: `${seed} near me`,
+      googleOrder: order++,
+      keywordIdeaMetrics: {
+        avgMonthlySearches: 0,
+        averageCpcMicros: 0,
+        highTopOfPageBidMicros: 1_000_000,
+      },
+    });
+  }
+  if (ideas.length < 1 && seeds.length > 0) {
+    ideas.push({
+      text: seeds[0],
+      googleOrder: 0,
+      keywordIdeaMetrics: {},
+    });
+  }
+  return ideas.slice(0, KEYWORD_IDEAS_PAGE_SIZE);
+}
+
+/**
+ * @param {string} accessToken
+ * @param {string} customerId
+ * @param {object} body
+ */
+async function postGenerateKeywordIdeas(accessToken, customerId, body) {
+  const url = buildGoogleAdsApiUrl(`customers/${normalizeCustomerId(customerId)}:generateKeywordIdeas`);
+  return axios.post(url, body, {
+    headers: buildGoogleAdsHeaders(accessToken),
+    timeout: getGoogleAdsRequestTimeoutMs(),
+    validateStatus: () => true,
+  });
+}
+
+/**
+ * One Keyword Planner ideas request (first page, 50 ideas, Google Search only).
+ *
+ * @param {object} ctx
+ * @param {import('mongoose').Types.ObjectId | string} ctx.businessId
+ * @param {string} ctx.customerId
+ * @param {string[]} ctx.seedTexts
+ * @param {string} ctx.geoTargetResourceName
+ * @param {string} ctx.languageResourceName
+ * @returns {Promise<{ ok: true, ideas: object[] } | { ok: false }>}
+ */
+async function generateKeywordPlannerIdeas(ctx) {
+  const seedTexts = Array.isArray(ctx.seedTexts)
+    ? ctx.seedTexts.map((t) => String(t ?? '').trim()).filter(Boolean)
+    : [];
+  const geoTargetResourceName = String(ctx.geoTargetResourceName ?? '').trim();
+  const languageResourceName = String(ctx.languageResourceName ?? '').trim();
+
+  if (seedTexts.length < 1 || !geoTargetResourceName || !languageResourceName) {
+    return { ok: false };
+  }
+
+  if (process.env.GOOGLE_ADS_API_MOCK === 'true') {
+    return { ok: true, ideas: buildMockKeywordIdeas(seedTexts) };
+  }
+
+  if (process.env.GOOGLE_ADS_API_ENABLED !== 'true') {
+    return { ok: false };
+  }
+
+  const customerId = normalizeCustomerId(ctx.customerId);
+  if (!customerId || !ctx.businessId) {
+    return { ok: false };
+  }
+
+  try {
+    const tokenBusinessId = ctx.tokenBusinessId ?? ctx.businessId;
+    const accessToken = await getFreshGoogleAccessToken({ businessId: tokenBusinessId, provider: 'google_ads' });
+    const res = await postGenerateKeywordIdeas(accessToken, customerId, {
+      language: languageResourceName,
+      geoTargetConstants: [geoTargetResourceName],
+      keywordPlanNetwork: 'GOOGLE_SEARCH',
+      includeAdultKeywords: false,
+      pageSize: KEYWORD_IDEAS_PAGE_SIZE,
+      keywordSeed: {
+        keywords: seedTexts.map((text) => ({ text })),
+      },
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      return { ok: false };
+    }
+
+    const rawResults = Array.isArray(res.data?.results) ? res.data.results : [];
+    if (rawResults.length < 1 && res.data && !res.data.results) {
+      return { ok: false };
+    }
+
+    const ideas = rawResults.map((row, index) => ({
+      text: String(row.text ?? row.keywordIdeaMetrics?.text ?? '').trim(),
+      googleOrder: index,
+      keywordIdeaMetrics: row.keywordIdeaMetrics ?? {},
+    }));
+
+    return { ok: true, ideas: ideas.filter((row) => row.text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 module.exports = {
   GeoTargetResolutionError,
   pickBestGeoSuggestion,
+  pickStrictGeoSuggestion,
+  languageLabelToCode,
+  KEYWORD_IDEAS_PAGE_SIZE,
   resolvePrimaryGeoTargetConstant: (ctx) =>
     withProviderRateLimit('google_ads', () => resolvePrimaryGeoTargetConstant(ctx)),
+  resolveStrictGeoTargetConstant: (ctx) =>
+    withProviderRateLimit('google_ads', () => resolveStrictGeoTargetConstant(ctx)),
+  resolveStrictLanguageConstant: (ctx) =>
+    withProviderRateLimit('google_ads', () => resolveStrictLanguageConstant(ctx)),
+  generateKeywordPlannerIdeas: (ctx) =>
+    withProviderRateLimit('google_ads', () => generateKeywordPlannerIdeas(ctx)),
 };
