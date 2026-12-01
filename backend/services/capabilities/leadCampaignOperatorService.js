@@ -1,7 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
-const { INTAKE_FIELD_SOURCES, CAMPAIGN_SEND_BACK_REASONS } = require('../../constants/leadCampaign');
+const { INTAKE_FIELD_SOURCES, CAMPAIGN_SEND_BACK_REASONS, SCRAPE_SUCCESS_STATUSES } = require('../../constants/leadCampaign');
 const { isValidPhone, validateHttpUrl, isValidEmail } = require('../../lib/validation');
 const { parseInternationalPhone } = require('../scraper/phoneUtils');
 const {
@@ -12,10 +12,12 @@ const {
 const {
   appendBusinessFactVersion,
   snapshotFromBusinessContextDoc,
+  scrapePagesForBoundRun,
 } = require('./businessFactVersionService');
 
 const BusinessContext = mongoose.model('BusinessContext');
 const LeadCampaignSet = mongoose.model('LeadCampaignSet');
+const ScrapeRun = mongoose.model('ScrapeRun');
 
 class LeadCampaignOperatorError extends Error {
   constructor(message, code = 'LEAD_CAMPAIGN_OPERATOR_ERROR') {
@@ -79,6 +81,35 @@ const SETUP_CALL_REQUIRED_OPERATOR_SOURCES = [
   'orderValueHint',
   'howBuyersContact',
 ];
+
+const NEXT_BUYER_STEPS = Object.freeze([
+  'call_back',
+  'quote',
+  'visit',
+  'booking',
+  'not_sure',
+]);
+
+/**
+ * @param {object | null | undefined} doc
+ */
+function readOperatorCallWorkflowFields(doc) {
+  const wf =
+    doc?.operatorCallWorkflow && typeof doc.operatorCallWorkflow === 'object'
+      ? doc.operatorCallWorkflow
+      : {};
+  const call = wf.call && typeof wf.call === 'object' ? wf.call : {};
+  const businessHours = typeof call.businessHours === 'string' ? call.businessHours : '';
+  const weeklyCapacityStatus = call.weeklyCapacityStatus;
+  const weeklyCapacity =
+    weeklyCapacityStatus === 'known' && typeof call.weeklyCapacity === 'number'
+      ? call.weeklyCapacity
+      : weeklyCapacityStatus === 'not_sure'
+        ? null
+        : undefined;
+  const nextBuyerStep = typeof call.nextBuyerStep === 'string' ? call.nextBuyerStep.trim() : '';
+  return { businessHours, weeklyCapacityStatus, weeklyCapacity, nextBuyerStep };
+}
 
 /**
  * @param {import('mongoose').Types.ObjectId | string} businessId
@@ -223,6 +254,23 @@ async function recordSetupCallConfirmation(businessId, body) {
     }
   }
 
+  const callFacts = readOperatorCallWorkflowFields(doc);
+  if (
+    callFacts.weeklyCapacityStatus !== 'known' &&
+    callFacts.weeklyCapacityStatus !== 'not_sure'
+  ) {
+    throw new LeadCampaignOperatorError(
+      'Weekly capacity must be answered before recording the confirmation call.',
+      'validation_error',
+    );
+  }
+  if (!callFacts.nextBuyerStep || !NEXT_BUYER_STEPS.includes(callFacts.nextBuyerStep)) {
+    throw new LeadCampaignOperatorError(
+      'Usual next buyer step must be answered before recording the confirmation call.',
+      'validation_error',
+    );
+  }
+
   if (body.phone != null && String(body.phone).trim()) {
     if (!isValidPhone(String(body.phone))) {
       throw new LeadCampaignOperatorError('Invalid phone format.', 'validation_error');
@@ -264,6 +312,25 @@ async function recordSetupCallConfirmation(businessId, body) {
   doc.intakeFieldSources = sources;
   const setupCallConfirmedAt = new Date();
 
+  let boundScrapeRunId = doc.setupCallBoundScrapeRunId ?? null;
+  if (!boundScrapeRunId) {
+    const scrapeRun = await ScrapeRun.findOne({ businessId: doc.businessId, purpose: 'signup' })
+      .sort({ updatedAt: -1 })
+      .lean();
+    if (scrapeRun && SCRAPE_SUCCESS_STATUSES.includes(String(scrapeRun.status))) {
+      const withScrape = await BusinessContext.findOne({ businessId: doc.businessId }).select(
+        '+rawScrapeOutput setupCallBoundScrapeRunId',
+      );
+      const pages = scrapePagesForBoundRun(withScrape?.rawScrapeOutput, scrapeRun._id);
+      if (pages.length > 0) {
+        boundScrapeRunId = scrapeRun._id;
+      }
+    }
+  }
+
+  const frozenCapacity =
+    callFacts.weeklyCapacityStatus === 'known' ? callFacts.weeklyCapacity ?? null : null;
+
   const liveSet = {
     businessName: doc.businessName,
     websiteUrl: doc.websiteUrl,
@@ -275,14 +342,32 @@ async function recordSetupCallConfirmation(businessId, body) {
     contactMethods: doc.contactMethods,
     intakeFieldSources: sources,
     businessCountry: doc.businessCountry,
+    weeklyCapacity: frozenCapacity,
+    weeklyCapacityStatus: callFacts.weeklyCapacityStatus,
+    nextBuyerStep: callFacts.nextBuyerStep,
+    businessHours: callFacts.businessHours,
   };
+
+  const frozenSnapshot = {
+    ...snapshotFromBusinessContextDoc(doc),
+    weeklyCapacity: frozenCapacity,
+    weeklyCapacityStatus: callFacts.weeklyCapacityStatus,
+    nextBuyerStep: callFacts.nextBuyerStep,
+    businessHours: callFacts.businessHours,
+    boundScrapeRunId: boundScrapeRunId ? String(boundScrapeRunId) : null,
+  };
+
+  const extraSet = { setupCallConfirmedAt };
+  if (boundScrapeRunId) {
+    extraSet.setupCallBoundScrapeRunId = boundScrapeRunId;
+  }
 
   const updated = await appendBusinessFactVersion(
     { businessId: doc.businessId },
     'setup_call_confirmed',
     liveSet,
-    snapshotFromBusinessContextDoc(doc),
-    { setupCallConfirmedAt }
+    frozenSnapshot,
+    extraSet,
   );
 
   const saved = updated ?? doc;

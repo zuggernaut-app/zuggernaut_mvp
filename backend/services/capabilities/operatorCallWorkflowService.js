@@ -1,5 +1,12 @@
 'use strict';
 
+/**
+ * Operator confirmation-call workflow (before / during / after).
+ * Step order, save rules, and `deriveInitialPhase` on the admin operator page are unchanged.
+ * Marketing-plan operator outcomes (`marketingPlanOperatorOutcomes`) surface on the operator
+ * business page alongside existing list status — no new `OperatorListStatus` values.
+ */
+
 const mongoose = require('mongoose');
 const { createLogger } = require('../../lib/observability/logger');
 const { callsAllowedForBusiness } = require('./leadCampaignPlanner');
@@ -10,10 +17,11 @@ const {
 } = require('./leadCampaignScrapeService');
 const { normalizeStartUrl } = require('../scraper/staticScraper');
 const { validateHttpUrl } = require('../../lib/validation');
-const { SCRAPE_TERMINAL_STATUSES } = require('../../constants/onboarding');
+const { SCRAPE_SUCCESS_STATUSES } = require('../../constants/leadCampaign');
 const {
   appendBusinessFactVersion,
   snapshotFromBusinessContextDoc,
+  scrapePagesForBoundRun,
 } = require('./businessFactVersionService');
 const { isValidPhone, isValidEmail } = require('../../lib/validation');
 const { parseInternationalPhone } = require('../scraper/phoneUtils');
@@ -153,8 +161,8 @@ async function getSignupScrapePreview(businessId) {
       break;
     }
   }
-  const terminal = SCRAPE_TERMINAL_STATUSES.includes(String(scrapeRun.status));
-  const fetched = terminal && pages.length > 0;
+  const success = SCRAPE_SUCCESS_STATUSES.includes(String(scrapeRun.status));
+  const fetched = success && pages.length > 0;
   return {
     fetched,
     pages: pages.map((p) => ({
@@ -245,6 +253,19 @@ async function getOperatorCallContext(businessId) {
       typeof wf.confirmationFactSnapshot?.typicalOrderValue === 'number'
         ? wf.confirmationFactSnapshot.typicalOrderValue
         : null,
+    weeklyCapacity:
+      wf.call?.weeklyCapacityStatus === 'known' && typeof wf.call?.weeklyCapacity === 'number'
+        ? wf.call.weeklyCapacity
+        : null,
+    weeklyCapacityStatus:
+      wf.call?.weeklyCapacityStatus === 'known' || wf.call?.weeklyCapacityStatus === 'not_sure'
+        ? wf.call.weeklyCapacityStatus
+        : null,
+    nextBuyerStep:
+      typeof wf.call?.nextBuyerStep === 'string' && NEXT_BUYER_STEPS.includes(wf.call.nextBuyerStep)
+        ? wf.call.nextBuyerStep
+        : null,
+    marketingPlanOperatorOutcomes: doc.marketingPlanOperatorOutcomes ?? {},
   };
 }
 
@@ -332,6 +353,44 @@ const SETUP_CALL_REQUIRED_OPERATOR_SOURCES = [
   'howBuyersContact',
 ];
 
+const NEXT_BUYER_STEPS = Object.freeze([
+  'call_back',
+  'quote',
+  'visit',
+  'booking',
+  'not_sure',
+]);
+
+/**
+ * @param {unknown} raw
+ * @returns {{ weeklyCapacity: number | null, weeklyCapacityStatus: 'known' | 'not_sure' }}
+ */
+function parseWeeklyCapacityInput(raw) {
+  if (raw === 'not_sure') {
+    return { weeklyCapacity: null, weeklyCapacityStatus: 'not_sure' };
+  }
+  const s =
+    typeof raw === 'number'
+      ? String(raw)
+      : typeof raw === 'string'
+        ? raw.trim()
+        : '';
+  if (s === 'not_sure') {
+    return { weeklyCapacity: null, weeklyCapacityStatus: 'not_sure' };
+  }
+  if (!s) {
+    throw new OperatorCallWorkflowError('Invalid weekly capacity.', 'validation_error');
+  }
+  if (!/^\d+$/.test(s)) {
+    throw new OperatorCallWorkflowError('Invalid weekly capacity.', 'validation_error');
+  }
+  const n = Number(s);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new OperatorCallWorkflowError('Invalid weekly capacity.', 'validation_error');
+  }
+  return { weeklyCapacity: n, weeklyCapacityStatus: 'known' };
+}
+
 const FACT_CHECK_FIELDS = [
   'businessName',
   'websiteUrl',
@@ -379,10 +438,14 @@ function writeConfirmationFactSnapshot(doc, wf, facts) {
     facts.typicalOrderValue === undefined
       ? wf.confirmationFactSnapshot?.typicalOrderValue ?? null
       : facts.typicalOrderValue;
+  const call = wf.call && typeof wf.call === 'object' ? wf.call : {};
   wf.confirmationFactSnapshot = {
     ...snapshotFromBusinessContextDoc(doc),
     businessHours: hours,
     typicalOrderValue: typicalOrderValue ?? null,
+    weeklyCapacity: call.weeklyCapacityStatus === 'known' ? call.weeklyCapacity ?? null : null,
+    weeklyCapacityStatus: call.weeklyCapacityStatus,
+    nextBuyerStep: call.nextBuyerStep,
   };
   writeCallPlanFromBusinessHours(wf, hours);
 }
@@ -539,6 +602,30 @@ async function saveCallBusinessAnswers(businessId, body) {
       doc.orderValueHint = String(cap);
     }
   }
+  if (body.weeklyCapacityNotSure === true) {
+    wf.call = {
+      ...wf.call,
+      weeklyCapacity: null,
+      weeklyCapacityStatus: 'not_sure',
+    };
+  } else if (body.weeklyCapacity !== undefined && body.weeklyCapacity !== null) {
+    const parsed = parseWeeklyCapacityInput(body.weeklyCapacity);
+    wf.call = {
+      ...wf.call,
+      weeklyCapacity: parsed.weeklyCapacity,
+      weeklyCapacityStatus: parsed.weeklyCapacityStatus,
+    };
+  }
+
+  if (body.nextBuyerStep !== undefined && body.nextBuyerStep !== null) {
+    const step =
+      typeof body.nextBuyerStep === 'string' ? body.nextBuyerStep.trim() : String(body.nextBuyerStep);
+    if (!NEXT_BUYER_STEPS.includes(step)) {
+      throw new OperatorCallWorkflowError('Invalid next buyer step.', 'validation_error');
+    }
+    wf.call = { ...wf.call, nextBuyerStep: step };
+  }
+
   writeConfirmationFactSnapshot(doc, wf, {
     businessHours: savedHours,
     typicalOrderValue,
@@ -970,6 +1057,22 @@ async function recordSetupCallConfirmation(businessId, body) {
 
   const setupCallConfirmedAt = new Date();
 
+  let boundScrapeRunId = doc.setupCallBoundScrapeRunId ?? null;
+  if (!boundScrapeRunId) {
+    const scrapeRun = await ScrapeRun.findOne({ businessId: doc.businessId, purpose: 'signup' })
+      .sort({ updatedAt: -1 })
+      .lean();
+    if (scrapeRun && SCRAPE_SUCCESS_STATUSES.includes(String(scrapeRun.status))) {
+      const withScrape = await BusinessContext.findOne({ businessId: doc.businessId }).select(
+        '+rawScrapeOutput setupCallBoundScrapeRunId',
+      );
+      const boundPages = scrapePagesForBoundRun(withScrape?.rawScrapeOutput, scrapeRun._id);
+      if (boundPages.length > 0) {
+        boundScrapeRunId = scrapeRun._id;
+      }
+    }
+  }
+
   const liveSet = {
     businessName: doc.businessName,
     websiteUrl: doc.websiteUrl,
@@ -983,12 +1086,21 @@ async function recordSetupCallConfirmation(businessId, body) {
     businessCountry: doc.businessCountry,
   };
 
+  const frozenSnapshot = {
+    ...snapshotFromBusinessContextDoc(doc),
+    boundScrapeRunId: boundScrapeRunId ? String(boundScrapeRunId) : null,
+  };
+  const extraSet = { setupCallConfirmedAt };
+  if (boundScrapeRunId) {
+    extraSet.setupCallBoundScrapeRunId = boundScrapeRunId;
+  }
+
   const updated = await appendBusinessFactVersion(
     { businessId: doc.businessId },
     'setup_call_confirmed',
     liveSet,
-    snapshotFromBusinessContextDoc(doc),
-    { setupCallConfirmedAt },
+    frozenSnapshot,
+    extraSet,
   );
 
   const saved = updated ?? doc;
@@ -1070,9 +1182,12 @@ module.exports = {
   tryMarkFinished,
   clearOperatorFollowUp,
   parseOrderValueHintCap,
+  parseWeeklyCapacityInput,
+  NEXT_BUYER_STEPS,
   recordSetupCallConfirmation,
   validateSetupCallHandoffSync,
   validateBusinessContextAdsReadiness,
   validateBusinessContextAdsReadinessSync,
   installAdsReadinessSetupCallHandoffGate,
+  getSignupScrapePreview,
 };
