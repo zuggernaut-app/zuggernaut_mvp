@@ -6,6 +6,7 @@ export function IntelligenceTestSafetyNotice(): ReactElement {
       style={{
         border: '1px solid #c9a227',
         background: '#fff8e6',
+        color: '#1a1408',
         padding: '1rem',
         marginBottom: '1.25rem',
         borderRadius: 4,

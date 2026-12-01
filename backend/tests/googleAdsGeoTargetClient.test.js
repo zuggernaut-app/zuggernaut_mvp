@@ -388,7 +388,13 @@ describe('googleAdsGeoTargetClient', () => {
         label: 'miosalon.com area',
       });
 
-      expect(result).toEqual({ ok: false, code: 'no_place', googleStatus: 404, suggestionCount: 0 });
+      expect(result).toEqual({
+        ok: false,
+        code: 'no_place',
+        reason: 'google_http_error',
+        googleStatus: 404,
+        suggestionCount: 0,
+      });
       expect(axios.post).toHaveBeenCalledTimes(1);
     });
 
@@ -487,6 +493,7 @@ describe('googleAdsGeoTargetClient', () => {
       expect(result).toMatchObject({
         ok: false,
         code: 'no_place',
+        reason: 'no_unique_match',
         googleStatus: 200,
         suggestionCount: 2,
       });

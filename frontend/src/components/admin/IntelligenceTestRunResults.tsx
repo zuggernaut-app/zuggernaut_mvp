@@ -175,6 +175,12 @@ function StepResultBody({
           <dd>{code}</dd>
           <dt>Budget</dt>
           <dd>{LOOKUP_REFUSED_BUDGET_LABEL}</dd>
+          {typeof lookup?.reason === 'string' && lookup.reason ? (
+            <>
+              <dt>Reason</dt>
+              <dd>{lookup.reason}</dd>
+            </>
+          ) : null}
           {lookup?.googleStatus != null ? (
             <>
               <dt>Google status</dt>

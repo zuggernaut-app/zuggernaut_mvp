@@ -28,9 +28,26 @@ const NEXT_BUYER_STEPS: { value: NextBuyerStep; label: string }[] = [
 const PLAN_LEVELS: IntelligenceTestPlanLevel[] = ['starter', 'middle', 'top']
 const COUNTRIES: IntelligenceTestCountry[] = ['US', 'IN']
 
+/** Default fixture for repeat intelligence-test runs (MioSalon). */
+const DEFAULT_INTELLIGENCE_TEST_FORM = {
+  businessName: 'MioSalon',
+  website: 'https://www.miosalon.com/',
+  country: 'US' as IntelligenceTestCountry,
+  offer: 'Salon and spa appointment software',
+  buyer: 'Salon and spa owners',
+  serviceArea: 'Austin, TX',
+  buyerContactMethod: 'Website form',
+  nextBuyerStep: 'quote' as NextBuyerStep,
+  planLevel: 'starter' as IntelligenceTestPlanLevel,
+  jobValueNotSure: true,
+  weeklyCapacityNotSure: true,
+  jobValue: '',
+  weeklyCapacity: 5,
+}
+
 export function AdminIntelligenceTestsPage(): ReactElement {
-  const [jobValueNotSure, setJobValueNotSure] = useState(false)
-  const [weeklyNotSure, setWeeklyNotSure] = useState(false)
+  const [jobValueNotSure, setJobValueNotSure] = useState(DEFAULT_INTELLIGENCE_TEST_FORM.jobValueNotSure)
+  const [weeklyNotSure, setWeeklyNotSure] = useState(DEFAULT_INTELLIGENCE_TEST_FORM.weeklyCapacityNotSure)
   const [submitting, setSubmitting] = useState(false)
   const [refusalCode, setRefusalCode] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
@@ -134,113 +151,163 @@ export function AdminIntelligenceTestsPage(): ReactElement {
     <PageLayout title="Intelligence tests">
       <IntelligenceTestSafetyNotice />
       {validationError ? <ErrorAlert message={validationError} /> : null}
-      {refusalCode ? (
-        <p role="alert" style={{ color: '#a00' }}>
-          API refusal: <code>{refusalCode}</code>
-        </p>
-      ) : null}
+      {refusalCode ? <ErrorAlert message={`API refusal: ${refusalCode}`} /> : null}
       {loadError ? <ErrorAlert message={loadError} /> : null}
 
-      <form onSubmit={(e) => void handleSubmit(e)} style={{ maxWidth: 640, marginBottom: '2rem' }}>
-        <fieldset disabled={submitting} style={{ border: 'none', padding: 0, margin: 0 }}>
-          <label>
-            Business name
-            <input name="businessName" required defaultValue="Intel Test Co" />
-          </label>
-          <label>
-            Website
-            <input name="website" required type="url" defaultValue="https://intel-test.example" />
-          </label>
-          <label>
-            Country
-            <select name="country" required defaultValue="US">
+      <form className="form" style={{ maxWidth: '40rem', marginBottom: '2rem' }} onSubmit={(e) => void handleSubmit(e)}>
+        <fieldset
+          disabled={submitting}
+          style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '1rem' }}
+        >
+          <div className="field">
+            <label htmlFor="intel-business-name">Business name</label>
+            <input
+              id="intel-business-name"
+              name="businessName"
+              required
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.businessName}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-website">Website</label>
+            <input
+              id="intel-website"
+              name="website"
+              required
+              type="url"
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.website}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-country">Country</label>
+            <select id="intel-country" name="country" required defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.country}>
               {COUNTRIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
               ))}
             </select>
-          </label>
-          <label>
-            Offer
-            <input name="offer" required defaultValue="Emergency plumbing" />
-          </label>
-          <label>
-            Buyer
-            <input name="buyer" required defaultValue="Homeowners" />
-          </label>
-          <label>
-            Service area
-            <input name="serviceArea" required defaultValue="Austin, TX" />
-          </label>
-          <label>
-            Buyer contact method
-            <input name="buyerContactMethod" required defaultValue="Phone" />
-          </label>
-          <label>
-            Next buyer step
-            <select name="nextBuyerStep" required defaultValue="quote">
+          </div>
+          <div className="field">
+            <label htmlFor="intel-offer">Offer</label>
+            <input id="intel-offer" name="offer" required defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.offer} />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-buyer">Buyer</label>
+            <input id="intel-buyer" name="buyer" required defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.buyer} />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-service-area">Service area</label>
+            <input
+              id="intel-service-area"
+              name="serviceArea"
+              required
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.serviceArea}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-buyer-contact">Buyer contact method</label>
+            <input
+              id="intel-buyer-contact"
+              name="buyerContactMethod"
+              required
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.buyerContactMethod}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-next-step">Next buyer step</label>
+            <select
+              id="intel-next-step"
+              name="nextBuyerStep"
+              required
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.nextBuyerStep}
+            >
               {NEXT_BUYER_STEPS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
               ))}
             </select>
-          </label>
-          <label>
-            Plan level
-            <select name="planLevel" required defaultValue="starter">
+          </div>
+          <div className="field">
+            <label htmlFor="intel-plan-level">Plan level</label>
+            <select
+              id="intel-plan-level"
+              name="planLevel"
+              required
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.planLevel}
+            >
               {PLAN_LEVELS.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>
               ))}
             </select>
-          </label>
-          <label>
-            Job value (account currency)
-            <input name="jobValue" type="text" inputMode="numeric" disabled={jobValueNotSure} defaultValue="500" />
-          </label>
-          <label>
+          </div>
+          <div className="field">
+            <label htmlFor="intel-job-value">Job value (account currency)</label>
             <input
-              type="checkbox"
-              checked={jobValueNotSure}
-              onChange={(e) => setJobValueNotSure(e.target.checked)}
-            />{' '}
-            Not sure
-          </label>
-          <label>
-            Weekly capacity
+              id="intel-job-value"
+              name="jobValue"
+              type="text"
+              inputMode="numeric"
+              disabled={jobValueNotSure}
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.jobValue}
+            />
+            <label
+              htmlFor="intel-job-value-not-sure"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 400, cursor: 'pointer' }}
+            >
+              <input
+                id="intel-job-value-not-sure"
+                type="checkbox"
+                checked={jobValueNotSure}
+                onChange={(e) => setJobValueNotSure(e.target.checked)}
+              />
+              Not sure
+            </label>
+          </div>
+          <div className="field">
+            <label htmlFor="intel-weekly-capacity">Weekly capacity</label>
             <input
+              id="intel-weekly-capacity"
               name="weeklyCapacity"
               type="number"
               min={1}
               step={1}
               disabled={weeklyNotSure}
-              defaultValue={5}
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.weeklyCapacity}
             />
-          </label>
-          <label>
-            <input type="checkbox" checked={weeklyNotSure} onChange={(e) => setWeeklyNotSure(e.target.checked)} /> Not
-            sure
-          </label>
-          <label>
-            Phone (optional)
-            <input name="phone" type="tel" />
-          </label>
-          <label>
-            Email (optional)
-            <input name="email" type="email" />
-          </label>
-          <label>
-            Business hours (optional)
-            <input name="businessHours" placeholder="Mon-Fri 9-5" />
-          </label>
-          <p>
-            <button type="submit" disabled={submitting}>
+            <label
+              htmlFor="intel-weekly-not-sure"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 400, cursor: 'pointer' }}
+            >
+              <input
+                id="intel-weekly-not-sure"
+                type="checkbox"
+                checked={weeklyNotSure}
+                onChange={(e) => setWeeklyNotSure(e.target.checked)}
+              />
+              Not sure
+            </label>
+          </div>
+          <div className="field">
+            <label htmlFor="intel-phone">Phone (optional)</label>
+            <input id="intel-phone" name="phone" type="tel" />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-email">Email (optional)</label>
+            <input id="intel-email" name="email" type="email" />
+          </div>
+          <div className="field">
+            <label htmlFor="intel-business-hours">Business hours (optional)</label>
+            <input id="intel-business-hours" name="businessHours" placeholder="Mon-Fri 9-5" />
+          </div>
+          <div className="actions">
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
               {submitting ? 'Starting…' : 'Start intelligence test run'}
             </button>
-          </p>
+          </div>
         </fieldset>
       </form>
 

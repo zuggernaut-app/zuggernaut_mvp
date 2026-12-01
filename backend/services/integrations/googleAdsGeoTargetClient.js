@@ -406,7 +406,7 @@ async function postLanguageConstantSearch(accessToken, customerId, languageCode)
 async function resolveStrictGeoTargetConstant(ctx) {
   const place = String(ctx.label ?? '').trim();
   if (!place) {
-    return { ok: false, code: 'no_place' };
+    return { ok: false, code: 'no_place', reason: 'empty_place' };
   }
 
   if (process.env.GOOGLE_ADS_API_MOCK === 'true') {
@@ -419,12 +419,12 @@ async function resolveStrictGeoTargetConstant(ctx) {
   }
 
   if (process.env.GOOGLE_ADS_API_ENABLED !== 'true') {
-    return { ok: false, code: 'no_place' };
+    return { ok: false, code: 'no_place', reason: 'api_disabled' };
   }
 
   const customerId = normalizeCustomerId(ctx.customerId);
   if (!customerId || !ctx.businessId) {
-    return { ok: false, code: 'no_place' };
+    return { ok: false, code: 'no_place', reason: 'missing_customer_or_business' };
   }
 
   try {
@@ -433,7 +433,13 @@ async function resolveStrictGeoTargetConstant(ctx) {
     const res = await postGeoTargetSuggest(accessToken, customerId, place);
 
     if (res.status < 200 || res.status >= 300) {
-      return { ok: false, code: 'no_place', googleStatus: res.status, suggestionCount: 0 };
+      return {
+        ok: false,
+        code: 'no_place',
+        reason: 'google_http_error',
+        googleStatus: res.status,
+        suggestionCount: 0,
+      };
     }
 
     const suggestions = Array.isArray(res.data?.geoTargetConstantSuggestions)
@@ -444,6 +450,7 @@ async function resolveStrictGeoTargetConstant(ctx) {
       return {
         ok: false,
         code: 'no_place',
+        reason: 'no_unique_match',
         googleStatus: res.status,
         suggestionCount: suggestions.length,
         suggestions: suggestions.slice(0, 8).map((row) => {
@@ -466,6 +473,7 @@ async function resolveStrictGeoTargetConstant(ctx) {
     return {
       ok: false,
       code: 'no_place',
+      reason: 'exception',
       googleStatus: null,
       message: typeof err?.message === 'string' ? err.message : null,
     };

@@ -78,17 +78,17 @@ const finishedDetail = {
     lookupOutcome: 'succeeded' as const,
     lookupRefusalCode: null,
     formInputs: {
-      businessName: 'Intel Test Co',
-      website: 'https://intel-test.example',
+      businessName: 'MioSalon',
+      website: 'https://www.miosalon.com/',
       country: 'US' as const,
-      offer: 'Emergency plumbing',
-      buyer: 'Homeowners',
+      offer: 'Salon and spa appointment software',
+      buyer: 'Salon and spa owners',
       serviceArea: 'Austin, TX',
-      buyerContactMethod: 'Phone',
+      buyerContactMethod: 'Website form',
       nextBuyerStep: 'quote',
       planLevel: 'starter' as const,
-      jobValue: '500',
-      weeklyCapacity: '5',
+      jobValue: 'not_sure',
+      weeklyCapacity: 'not_sure',
     },
     googleAdsConnectionId: null,
     googleAdsConnectionBusinessId: null,
@@ -133,6 +133,9 @@ describe('AdminIntelligenceTestsPage', () => {
   it('rejects non-digit job value before submit', async () => {
     renderPage()
     await screen.findByRole('button', { name: /Start intelligence test run/i })
+    const jobValueNotSure = document.getElementById('intel-job-value-not-sure')
+    expect(jobValueNotSure).toBeTruthy()
+    fireEvent.click(jobValueNotSure!)
     fireEvent.change(screen.getByRole('textbox', { name: /Job value/i }), {
       target: { value: 'abc' },
     })
@@ -148,7 +151,7 @@ describe('AdminIntelligenceTestsPage', () => {
     renderPage()
     await screen.findByRole('button', { name: /Start intelligence test run/i })
     fireEvent.click(screen.getByRole('button', { name: /Start intelligence test run/i }))
-    expect(await screen.findByText('test_config_missing')).toBeInTheDocument()
+    expect(await screen.findByText(/API refusal: test_config_missing/)).toBeInTheDocument()
   })
 
   it('shows completed run steps ending at plan', async () => {
