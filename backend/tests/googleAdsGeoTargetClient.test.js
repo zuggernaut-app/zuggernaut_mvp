@@ -3,8 +3,14 @@
 const axios = require('axios');
 const {
   resolvePrimaryGeoTargetConstant,
+  resolveStrictGeoTargetConstant,
+  resolveStrictLanguageConstant,
+  generateKeywordPlannerIdeas,
   pickBestGeoSuggestion,
+  pickStrictGeoSuggestion,
+  languageLabelToCode,
   GeoTargetResolutionError,
+  KEYWORD_IDEAS_PAGE_SIZE,
 } = require('../services/integrations/googleAdsGeoTargetClient');
 const { ADS_INTENT_CODES } = require('../constants/adsCampaignIntent');
 
@@ -350,5 +356,283 @@ describe('googleAdsGeoTargetClient', () => {
     expect(out.resourceName).toBe('geoTargetConstants/2840');
     expect(out.label).toBe('United States');
     expect(axios.post).toHaveBeenCalledTimes(2);
+  });
+
+  describe('strict keyword-lookup resolution', () => {
+    it('resolveStrictGeoTargetConstant preserves exact trimmed place text in mock mode', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'true';
+
+      const result = await resolveStrictGeoTargetConstant({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        label: '  Oakland Hills  ',
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        resourceName: 'geoTargetConstants/mock-geo-oakland-hills',
+        place: 'Oakland Hills',
+      });
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('resolveStrictGeoTargetConstant returns no_place without US fallback on 404', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'false';
+      process.env.GOOGLE_ADS_API_ENABLED = 'true';
+
+      axios.post.mockResolvedValueOnce({ status: 404, data: {} });
+
+      const result = await resolveStrictGeoTargetConstant({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        label: 'miosalon.com area',
+      });
+
+      expect(result).toEqual({ ok: false, code: 'no_place', googleStatus: 404, suggestionCount: 0 });
+      expect(axios.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('pickStrictGeoSuggestion returns null for ambiguous Springfield matches', () => {
+      const picked = pickStrictGeoSuggestion(
+        [
+          {
+            geoTargetConstant: {
+              resourceName: 'geoTargetConstants/1014044',
+              name: 'Springfield',
+              canonicalName: 'Springfield,Illinois,United States',
+              targetType: 'City',
+              status: 'ENABLED',
+            },
+          },
+          {
+            geoTargetConstant: {
+              resourceName: 'geoTargetConstants/1014045',
+              name: 'Springfield',
+              canonicalName: 'Springfield,Massachusetts,United States',
+              targetType: 'City',
+              status: 'ENABLED',
+            },
+          },
+        ],
+        'Springfield'
+      );
+
+      expect(picked).toBeNull();
+    });
+
+    it('pickStrictGeoSuggestion keeps the one city when another type shares the place name', () => {
+      const picked = pickStrictGeoSuggestion(
+        [
+          {
+            geoTargetConstant: {
+              resourceName: 'geoTargetConstants/1026339',
+              name: 'Round Rock',
+              canonicalName: 'Round Rock,Texas,United States',
+              targetType: 'City',
+              status: 'ENABLED',
+            },
+          },
+          {
+            geoTargetConstant: {
+              resourceName: 'geoTargetConstants/9026339',
+              name: 'Round Rock',
+              canonicalName: 'Round Rock,Texas,United States',
+              targetType: 'Municipality',
+              status: 'ENABLED',
+            },
+          },
+        ],
+        'Round Rock, Texas'
+      );
+
+      expect(picked?.resourceName).toBe('geoTargetConstants/1026339');
+    });
+
+    it('resolveStrictGeoTargetConstant returns no_place when suggestions are ambiguous', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'false';
+      process.env.GOOGLE_ADS_API_ENABLED = 'true';
+
+      axios.post.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          geoTargetConstantSuggestions: [
+            {
+              geoTargetConstant: {
+                resourceName: 'geoTargetConstants/1014044',
+                name: 'Springfield',
+                canonicalName: 'Springfield,Illinois,United States',
+                targetType: 'City',
+                status: 'ENABLED',
+              },
+            },
+            {
+              geoTargetConstant: {
+                resourceName: 'geoTargetConstants/1014045',
+                name: 'Springfield',
+                canonicalName: 'Springfield,Massachusetts,United States',
+                targetType: 'City',
+                status: 'ENABLED',
+              },
+            },
+          ],
+        },
+      });
+
+      const result = await resolveStrictGeoTargetConstant({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        label: 'Springfield',
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'no_place',
+        googleStatus: 200,
+        suggestionCount: 2,
+      });
+      expect(result.suggestions).toEqual([
+        {
+          name: 'Springfield',
+          canonicalName: 'Springfield,Illinois,United States',
+          targetType: 'City',
+        },
+        {
+          name: 'Springfield',
+          canonicalName: 'Springfield,Massachusetts,United States',
+          targetType: 'City',
+        },
+      ]);
+    });
+
+    it('resolveStrictLanguageConstant returns languageConstants resource in mock mode', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'true';
+
+      const result = await resolveStrictLanguageConstant({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        language: 'English',
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        resourceName: 'languageConstants/mock-lang-en',
+      });
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('resolveStrictLanguageConstant returns no_language for unknown language label', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'true';
+
+      const result = await resolveStrictLanguageConstant({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        language: 'Klingon',
+      });
+
+      expect(result).toEqual({ ok: false, code: 'no_language' });
+    });
+
+    it('languageLabelToCode maps display names locally without provider call', () => {
+      expect(languageLabelToCode('English')).toBe('en');
+      expect(languageLabelToCode('EN')).toBe('en');
+    });
+
+    it('resolveStrictLanguageConstant returns no_language when search returns zero rows', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'false';
+      process.env.GOOGLE_ADS_API_ENABLED = 'true';
+
+      axios.post.mockResolvedValueOnce({
+        status: 200,
+        data: { results: [] },
+      });
+
+      const result = await resolveStrictLanguageConstant({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        language: 'English',
+      });
+
+      expect(result).toEqual({ ok: false, code: 'no_language' });
+    });
+
+    it('generateKeywordPlannerIdeas returns mock ideas without HTTP in mock mode', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'true';
+
+      const result = await generateKeywordPlannerIdeas({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        seedTexts: ['Plumbing repair Austin'],
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.ideas.length).toBeGreaterThan(0);
+      expect(result.ideas.length).toBeLessThanOrEqual(KEYWORD_IDEAS_PAGE_SIZE);
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('generateKeywordPlannerIdeas posts first-page Google Search request with 50 ideas', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'false';
+      process.env.GOOGLE_ADS_API_ENABLED = 'true';
+
+      axios.post.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          results: [{ text: 'Plumbing repair Austin', keywordIdeaMetrics: { avgMonthlySearches: 40 } }],
+        },
+      });
+
+      const result = await generateKeywordPlannerIdeas({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        seedTexts: ['Plumbing repair Austin'],
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+      });
+
+      expect(result.ok).toBe(true);
+      const [, body] = axios.post.mock.calls[0];
+      expect(body).toMatchObject({
+        language: 'languageConstants/1000',
+        geoTargetConstants: ['geoTargetConstants/2001'],
+        keywordPlanNetwork: 'GOOGLE_SEARCH',
+        includeAdultKeywords: false,
+        pageSize: KEYWORD_IDEAS_PAGE_SIZE,
+        keywordSeed: { keywords: [{ text: 'Plumbing repair Austin' }] },
+      });
+      expect(body.historicalMetricsOptions).toBeUndefined();
+    });
+
+    it('resolveStrictLanguageConstant returns resource name on single search hit', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'false';
+      process.env.GOOGLE_ADS_API_ENABLED = 'true';
+
+      axios.post.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          results: [
+            {
+              languageConstant: {
+                resourceName: 'languageConstants/1000',
+                code: 'en',
+              },
+            },
+          ],
+        },
+      });
+
+      const result = await resolveStrictLanguageConstant({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        language: 'en',
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        resourceName: 'languageConstants/1000',
+      });
+    });
   });
 });

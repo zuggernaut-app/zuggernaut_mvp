@@ -157,11 +157,14 @@ function pickStrictGeoSuggestion(suggestions, label, targetCountryCode) {
   });
 
   const candidates = exactMatches.length > 0 ? exactMatches : [];
-  if (candidates.length !== 1) {
+  const cityMatches = candidates.filter((row) => row.geoTargetConstant?.targetType === 'City');
+  const chosen =
+    candidates.length === 1 ? candidates[0] : cityMatches.length === 1 ? cityMatches[0] : null;
+  if (!chosen) {
     return null;
   }
 
-  const gtc = candidates[0].geoTargetConstant ?? {};
+  const gtc = chosen.geoTargetConstant ?? {};
   if (targetCountryCode && gtc.countryCode && gtc.countryCode !== targetCountryCode) {
     return null;
   }
@@ -430,7 +433,7 @@ async function resolveStrictGeoTargetConstant(ctx) {
     const res = await postGeoTargetSuggest(accessToken, customerId, place);
 
     if (res.status < 200 || res.status >= 300) {
-      return { ok: false, code: 'no_place' };
+      return { ok: false, code: 'no_place', googleStatus: res.status, suggestionCount: 0 };
     }
 
     const suggestions = Array.isArray(res.data?.geoTargetConstantSuggestions)
@@ -438,7 +441,20 @@ async function resolveStrictGeoTargetConstant(ctx) {
       : [];
     const picked = pickStrictGeoSuggestion(suggestions, place);
     if (!picked?.resourceName) {
-      return { ok: false, code: 'no_place' };
+      return {
+        ok: false,
+        code: 'no_place',
+        googleStatus: res.status,
+        suggestionCount: suggestions.length,
+        suggestions: suggestions.slice(0, 8).map((row) => {
+          const gtc = row?.geoTargetConstant ?? {};
+          return {
+            name: gtc.name ?? null,
+            canonicalName: gtc.canonicalName ?? null,
+            targetType: gtc.targetType ?? null,
+          };
+        }),
+      };
     }
 
     return {
@@ -446,8 +462,13 @@ async function resolveStrictGeoTargetConstant(ctx) {
       resourceName: String(picked.resourceName).trim(),
       place,
     };
-  } catch {
-    return { ok: false, code: 'no_place' };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'no_place',
+      googleStatus: null,
+      message: typeof err?.message === 'string' ? err.message : null,
+    };
   }
 }
 

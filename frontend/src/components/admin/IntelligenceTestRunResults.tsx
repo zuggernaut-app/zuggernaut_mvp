@@ -168,12 +168,39 @@ function StepResultBody({
   if (step.name === 'keyword_lookup') {
     if (r.refused === true || lookupRefused) {
       const code = step.code ?? renderScalar(r.code)
+      const lookup = (r.lookup ?? null) as Record<string, unknown> | null
       return (
         <dl>
           <dt>Refusal code</dt>
           <dd>{code}</dd>
           <dt>Budget</dt>
           <dd>{LOOKUP_REFUSED_BUDGET_LABEL}</dd>
+          {lookup?.googleStatus != null ? (
+            <>
+              <dt>Google status</dt>
+              <dd>{renderScalar(lookup.googleStatus)}</dd>
+            </>
+          ) : null}
+          {lookup?.suggestionCount != null ? (
+            <>
+              <dt>Suggestion count</dt>
+              <dd>{renderScalar(lookup.suggestionCount)}</dd>
+            </>
+          ) : null}
+          {Array.isArray(lookup?.suggestions) ? (
+            <>
+              <dt>Suggestions</dt>
+              <dd>
+                <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(lookup.suggestions)}</pre>
+              </dd>
+            </>
+          ) : null}
+          {typeof lookup?.message === 'string' && lookup.message ? (
+            <>
+              <dt>Google message</dt>
+              <dd>{lookup.message}</dd>
+            </>
+          ) : null}
         </dl>
       )
     }
