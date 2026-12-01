@@ -656,7 +656,7 @@ async function generateKeywordPlannerIdeas(ctx) {
       includeAdultKeywords: false,
       pageSize: KEYWORD_IDEAS_PAGE_SIZE,
       keywordSeed: {
-        keywords: seedTexts.map((text) => ({ text })),
+        keywords: seedTexts,
       },
     });
 

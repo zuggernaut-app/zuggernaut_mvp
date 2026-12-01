@@ -638,7 +638,7 @@ describe('googleAdsGeoTargetClient', () => {
         keywordPlanNetwork: 'GOOGLE_SEARCH',
         includeAdultKeywords: false,
         pageSize: KEYWORD_IDEAS_PAGE_SIZE,
-        keywordSeed: { keywords: [{ text: 'Plumbing repair Austin' }] },
+        keywordSeed: { keywords: ['Plumbing repair Austin'] },
       });
       expect(body.historicalMetricsOptions).toBeUndefined();
     });
