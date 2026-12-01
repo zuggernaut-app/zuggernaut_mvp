@@ -9,6 +9,7 @@ const {
   buildGoogleAdsApiUrl,
   buildGoogleAdsHeaders,
   createGoogleAdsApiErrorFromResponse,
+  extractGoogleAdsErrorDetails,
   getGoogleAdsRequestTimeoutMs,
   normalizeCustomerId,
 } = require('./googleAdsApiConfig');
@@ -539,6 +540,24 @@ async function resolveStrictLanguageConstant(ctx) {
 const KEYWORD_IDEAS_PAGE_SIZE = 50;
 
 /**
+ * @param {import('axios').AxiosResponse | null | undefined} res
+ * @param {string} reason
+ */
+function keywordIdeasFailureFromResponse(res, reason) {
+  const body = res?.data;
+  const message =
+    body && typeof body.error?.message === 'string' ? body.error.message.trim() : null;
+  const { requestId } = body ? extractGoogleAdsErrorDetails(body) : { requestId: null };
+  return {
+    ok: false,
+    reason,
+    googleStatus: res?.status ?? null,
+    message,
+    requestId: requestId ?? null,
+  };
+}
+
+/**
  * @param {string[]} seedTexts
  * @returns {object[]}
  */
@@ -611,7 +630,7 @@ async function generateKeywordPlannerIdeas(ctx) {
   const languageResourceName = String(ctx.languageResourceName ?? '').trim();
 
   if (seedTexts.length < 1 || !geoTargetResourceName || !languageResourceName) {
-    return { ok: false };
+    return { ok: false, reason: 'missing_inputs' };
   }
 
   if (process.env.GOOGLE_ADS_API_MOCK === 'true') {
@@ -619,12 +638,12 @@ async function generateKeywordPlannerIdeas(ctx) {
   }
 
   if (process.env.GOOGLE_ADS_API_ENABLED !== 'true') {
-    return { ok: false };
+    return { ok: false, reason: 'api_disabled' };
   }
 
   const customerId = normalizeCustomerId(ctx.customerId);
   if (!customerId || !ctx.businessId) {
-    return { ok: false };
+    return { ok: false, reason: 'missing_customer_or_business' };
   }
 
   try {
@@ -642,12 +661,12 @@ async function generateKeywordPlannerIdeas(ctx) {
     });
 
     if (res.status < 200 || res.status >= 300) {
-      return { ok: false };
+      return keywordIdeasFailureFromResponse(res, 'google_http_error');
     }
 
     const rawResults = Array.isArray(res.data?.results) ? res.data.results : [];
     if (rawResults.length < 1 && res.data && !res.data.results) {
-      return { ok: false };
+      return keywordIdeasFailureFromResponse(res, 'empty_response_shape');
     }
 
     const ideas = rawResults.map((row, index) => ({
@@ -656,9 +675,19 @@ async function generateKeywordPlannerIdeas(ctx) {
       keywordIdeaMetrics: row.keywordIdeaMetrics ?? {},
     }));
 
-    return { ok: true, ideas: ideas.filter((row) => row.text) };
-  } catch {
-    return { ok: false };
+    const filtered = ideas.filter((row) => row.text);
+    if (filtered.length < 1) {
+      return keywordIdeasFailureFromResponse(res, 'no_usable_ideas');
+    }
+
+    return { ok: true, ideas: filtered };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'exception',
+      googleStatus: null,
+      message: typeof err?.message === 'string' ? err.message : null,
+    };
   }
 }
 

@@ -886,7 +886,12 @@ describe('adsAutoCampaignService', () => {
         ok: true,
         resourceName: 'languageConstants/1000',
       });
-      jest.spyOn(geoClient, 'generateKeywordPlannerIdeas').mockResolvedValue({ ok: false });
+      jest.spyOn(geoClient, 'generateKeywordPlannerIdeas').mockResolvedValue({
+        ok: false,
+        reason: 'google_http_error',
+        googleStatus: 403,
+        message: 'denied',
+      });
 
       const result = await resolveKeywordLookupWithIdeas(
         {
@@ -899,7 +904,13 @@ describe('adsAutoCampaignService', () => {
         { businessId }
       );
 
-      expect(result).toEqual({ ok: false, code: 'keyword_lookup_failed' });
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'keyword_lookup_failed',
+        reason: 'google_http_error',
+        googleStatus: 403,
+        message: 'denied',
+      });
 
       const BusinessContext = mongoose.model('BusinessContext');
       const bc = await BusinessContext.findOne({ businessId }).lean();

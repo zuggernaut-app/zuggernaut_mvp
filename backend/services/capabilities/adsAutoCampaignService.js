@@ -1058,7 +1058,7 @@ async function completeKeywordLookupAfterPlaceResult(placeResult, resolveCtx) {
   });
 
   if (!ideasResult.ok) {
-    return { ok: false, code: 'keyword_lookup_failed' };
+    return { ok: false, code: 'keyword_lookup_failed', ...ideasResult };
   }
 
   const built = buildKeywordLookupPayloadFromIdeas(
@@ -1069,7 +1069,12 @@ async function completeKeywordLookupAfterPlaceResult(placeResult, resolveCtx) {
   );
 
   if (!built.ok) {
-    return { ok: false, code: 'keyword_lookup_failed' };
+    return {
+      ok: false,
+      code: 'keyword_lookup_failed',
+      reason: 'payload_build_failed',
+      buildCode: built.code ?? null,
+    };
   }
 
   const completion = {

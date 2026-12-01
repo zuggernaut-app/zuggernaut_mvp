@@ -41,6 +41,64 @@ function renderScalar(value: unknown): string {
   return String(value)
 }
 
+function GoogleLookupDiagnostics({
+  payload,
+}: {
+  payload: Record<string, unknown> | null | undefined
+}): ReactElement | null {
+  if (!payload || typeof payload !== 'object') {
+    return null
+  }
+  return (
+    <>
+      {typeof payload.reason === 'string' && payload.reason ? (
+        <>
+          <dt>Reason</dt>
+          <dd>{payload.reason}</dd>
+        </>
+      ) : null}
+      {payload.googleStatus != null ? (
+        <>
+          <dt>Google status</dt>
+          <dd>{renderScalar(payload.googleStatus)}</dd>
+        </>
+      ) : null}
+      {payload.suggestionCount != null ? (
+        <>
+          <dt>Suggestion count</dt>
+          <dd>{renderScalar(payload.suggestionCount)}</dd>
+        </>
+      ) : null}
+      {Array.isArray(payload.suggestions) ? (
+        <>
+          <dt>Suggestions</dt>
+          <dd>
+            <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(payload.suggestions)}</pre>
+          </dd>
+        </>
+      ) : null}
+      {typeof payload.message === 'string' && payload.message ? (
+        <>
+          <dt>Google message</dt>
+          <dd>{payload.message}</dd>
+        </>
+      ) : null}
+      {typeof payload.requestId === 'string' && payload.requestId ? (
+        <>
+          <dt>Request id</dt>
+          <dd>{payload.requestId}</dd>
+        </>
+      ) : null}
+      {payload.buildCode != null ? (
+        <>
+          <dt>Build code</dt>
+          <dd>{renderScalar(payload.buildCode)}</dd>
+        </>
+      ) : null}
+    </>
+  )
+}
+
 function ObservabilityNotes({ observability }: { observability: IntelligenceTestObservability }): ReactElement | null {
   const notes: string[] = []
   if (observability.missingMedianRecommendationEqualsFloor) notes.push(MISSING_MEDIAN_NOTE)
@@ -166,6 +224,15 @@ function StepResultBody({
   }
 
   if (step.name === 'keyword_lookup') {
+    if (step.status === 'failed' || r.code === 'keyword_lookup_failed') {
+      return (
+        <dl>
+          <dt>Failure code</dt>
+          <dd>{renderScalar(r.code ?? step.code)}</dd>
+          <GoogleLookupDiagnostics payload={r as Record<string, unknown>} />
+        </dl>
+      )
+    }
     if (r.refused === true || lookupRefused) {
       const code = step.code ?? renderScalar(r.code)
       const lookup = (r.lookup ?? null) as Record<string, unknown> | null
@@ -175,38 +242,7 @@ function StepResultBody({
           <dd>{code}</dd>
           <dt>Budget</dt>
           <dd>{LOOKUP_REFUSED_BUDGET_LABEL}</dd>
-          {typeof lookup?.reason === 'string' && lookup.reason ? (
-            <>
-              <dt>Reason</dt>
-              <dd>{lookup.reason}</dd>
-            </>
-          ) : null}
-          {lookup?.googleStatus != null ? (
-            <>
-              <dt>Google status</dt>
-              <dd>{renderScalar(lookup.googleStatus)}</dd>
-            </>
-          ) : null}
-          {lookup?.suggestionCount != null ? (
-            <>
-              <dt>Suggestion count</dt>
-              <dd>{renderScalar(lookup.suggestionCount)}</dd>
-            </>
-          ) : null}
-          {Array.isArray(lookup?.suggestions) ? (
-            <>
-              <dt>Suggestions</dt>
-              <dd>
-                <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(lookup.suggestions)}</pre>
-              </dd>
-            </>
-          ) : null}
-          {typeof lookup?.message === 'string' && lookup.message ? (
-            <>
-              <dt>Google message</dt>
-              <dd>{lookup.message}</dd>
-            </>
-          ) : null}
+          <GoogleLookupDiagnostics payload={lookup} />
         </dl>
       )
     }

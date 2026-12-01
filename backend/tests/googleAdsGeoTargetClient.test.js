@@ -580,6 +580,37 @@ describe('googleAdsGeoTargetClient', () => {
       expect(axios.post).not.toHaveBeenCalled();
     });
 
+    it('generateKeywordPlannerIdeas returns google_http_error detail on non-2xx', async () => {
+      process.env.GOOGLE_ADS_API_MOCK = 'false';
+      process.env.GOOGLE_ADS_API_ENABLED = 'true';
+
+      axios.post.mockResolvedValueOnce({
+        status: 403,
+        data: {
+          error: {
+            code: 403,
+            message: 'The developer token is only approved for test accounts.',
+            status: 'PERMISSION_DENIED',
+          },
+        },
+      });
+
+      const result = await generateKeywordPlannerIdeas({
+        businessId: '507f1f77bcf86cd799439011',
+        customerId: '1234567890',
+        seedTexts: ['Salon software Round Rock'],
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'google_http_error',
+        googleStatus: 403,
+        message: 'The developer token is only approved for test accounts.',
+      });
+    });
+
     it('generateKeywordPlannerIdeas posts first-page Google Search request with 50 ideas', async () => {
       process.env.GOOGLE_ADS_API_MOCK = 'false';
       process.env.GOOGLE_ADS_API_ENABLED = 'true';
