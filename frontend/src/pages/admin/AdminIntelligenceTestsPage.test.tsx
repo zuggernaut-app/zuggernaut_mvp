@@ -133,9 +133,8 @@ describe('AdminIntelligenceTestsPage', () => {
   it('rejects non-digit job value before submit', async () => {
     renderPage()
     await screen.findByRole('button', { name: /Start intelligence test run/i })
-    const jobValueNotSure = document.getElementById('intel-job-value-not-sure')
-    expect(jobValueNotSure).toBeTruthy()
-    fireEvent.click(jobValueNotSure!)
+    const jobValueNotSure = document.getElementById('intel-job-value-not-sure') as HTMLInputElement
+    expect(jobValueNotSure?.checked).toBe(false)
     fireEvent.change(screen.getByRole('textbox', { name: /Job value/i }), {
       target: { value: 'abc' },
     })

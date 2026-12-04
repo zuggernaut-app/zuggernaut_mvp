@@ -28,21 +28,23 @@ const NEXT_BUYER_STEPS: { value: NextBuyerStep; label: string }[] = [
 const PLAN_LEVELS: IntelligenceTestPlanLevel[] = ['starter', 'middle', 'top']
 const COUNTRIES: IntelligenceTestCountry[] = ['US', 'IN']
 
-/** Default fixture for repeat intelligence-test runs (MioSalon). */
+/** Default fixture for repeat intelligence-test runs (US home services). */
 const DEFAULT_INTELLIGENCE_TEST_FORM = {
-  businessName: 'MioSalon',
-  website: 'https://www.miosalon.com/',
+  businessName: 'Roto-Rooter',
+  website: 'https://www.rotorooter.com/austin/drain-cleaning/',
   country: 'US' as IntelligenceTestCountry,
-  offer: 'Salon and Spa Software',
-  buyer: 'Salon and spa owners',
-  serviceArea: 'Round Rock, Texas',
-  buyerContactMethod: 'Website form',
-  nextBuyerStep: 'quote' as NextBuyerStep,
+  offer: 'drain cleaning',
+  buyer: 'Homeowners',
+  serviceArea: 'Austin, Texas',
+  buyerContactMethod: 'Phone',
+  nextBuyerStep: 'call_back' as NextBuyerStep,
   planLevel: 'starter' as IntelligenceTestPlanLevel,
-  jobValueNotSure: true,
-  weeklyCapacityNotSure: true,
-  jobValue: '',
-  weeklyCapacity: 5,
+  jobValueNotSure: false,
+  weeklyCapacityNotSure: false,
+  jobValue: '350',
+  weeklyCapacity: 10,
+  phone: '512-258-3008',
+  businessHours: 'Open 24/7',
 }
 
 export function AdminIntelligenceTestsPage(): ReactElement {
@@ -293,7 +295,12 @@ export function AdminIntelligenceTestsPage(): ReactElement {
           </div>
           <div className="field">
             <label htmlFor="intel-phone">Phone (optional)</label>
-            <input id="intel-phone" name="phone" type="tel" />
+            <input
+              id="intel-phone"
+              name="phone"
+              type="tel"
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.phone}
+            />
           </div>
           <div className="field">
             <label htmlFor="intel-email">Email (optional)</label>
@@ -301,7 +308,12 @@ export function AdminIntelligenceTestsPage(): ReactElement {
           </div>
           <div className="field">
             <label htmlFor="intel-business-hours">Business hours (optional)</label>
-            <input id="intel-business-hours" name="businessHours" placeholder="Mon-Fri 9-5" />
+            <input
+              id="intel-business-hours"
+              name="businessHours"
+              placeholder="Mon-Fri 9-5"
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.businessHours}
+            />
           </div>
           <div className="actions">
             <button type="submit" className="btn btn-primary" disabled={submitting}>

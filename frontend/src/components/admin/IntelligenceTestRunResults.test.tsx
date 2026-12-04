@@ -118,7 +118,10 @@ describe('IntelligenceTestRunResults', () => {
             place: 'Round Rock, Texas',
             geoTargetResourceName: 'geoTargetConstants/2001',
             accountCurrencyCode: 'USD',
+            modelId: 'gpt-4o-mini',
+            promptVersion: 'seeds-v3',
             acceptedSeeds: ['salon software'],
+            laterOffers: ['nail salon booking'],
             rejectedSeeds: [{ seed: 'solo', reason: 'word_count' }],
             phrases: [
               {
@@ -145,6 +148,10 @@ describe('IntelligenceTestRunResults', () => {
     expect(screen.getByText('Geo id')).toBeInTheDocument()
     expect(screen.getByText('Accepted seeds')).toBeInTheDocument()
     expect(screen.getByText('Rejected seeds')).toBeInTheDocument()
+    expect(screen.getByText('Model id')).toBeInTheDocument()
+    expect(screen.getByText('Prompt version')).toBeInTheDocument()
+    expect(screen.getByText('Later offers')).toBeInTheDocument()
+    expect(screen.getByText(/nail salon booking/)).toBeInTheDocument()
     expect(screen.getByText(/solo \(word_count\)/)).toBeInTheDocument()
   })
 

@@ -806,7 +806,7 @@ function isNonReusableKeywordLookupCompletion(entry) {
     return true;
   }
   const version = String(entry.lookupVersion ?? '');
-  if (version === 'measured-v1' || version === '') {
+  if (version === 'measured-v1' || version === 'measured-v2' || version === '') {
     return true;
   }
   const phrases = Array.isArray(entry.phrases) ? entry.phrases : [];

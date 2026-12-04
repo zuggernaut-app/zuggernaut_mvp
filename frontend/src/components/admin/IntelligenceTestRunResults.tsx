@@ -357,7 +357,7 @@ function ObservabilityNotes({ observability }: { observability: IntelligenceTest
   if (observability.missingMedianRecommendationEqualsFloor) notes.push(MISSING_MEDIAN_NOTE)
   if (observability.jobValueLoweredWithoutFlag) notes.push(JOB_VALUE_LOWERED_NOTE)
   if (observability.orderValueMissingFlagPresent) {
-    notes.push('The plan includes the order_value_missing flag because order value was not confirmed on the call.')
+    notes.push('The plan was refused with order_value_missing because order value was not confirmed on the call.')
   }
   if (notes.length < 1) return null
   return (
@@ -526,6 +526,10 @@ function StepResultBody({
         <dd>{renderScalar(r.geoTargetResourceName)}</dd>
         <dt>Account currency</dt>
         <dd>{renderScalar(r.accountCurrencyCode)}</dd>
+        <dt>Model id</dt>
+        <dd>{renderScalar(r.modelId)}</dd>
+        <dt>Prompt version</dt>
+        <dd>{renderScalar(r.promptVersion)}</dd>
         <dt>Accepted seeds</dt>
         <dd>
           <pre style={{ whiteSpace: 'pre-wrap' }}>
@@ -535,6 +539,10 @@ function StepResultBody({
         <dt>Rejected seeds</dt>
         <dd>
           <pre style={{ whiteSpace: 'pre-wrap' }}>{renderRejectedSeeds(r.rejectedSeeds)}</pre>
+        </dd>
+        <dt>Later offers</dt>
+        <dd>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderSeedList(r.laterOffers)}</pre>
         </dd>
         <dt>Phrases</dt>
         <dd>
