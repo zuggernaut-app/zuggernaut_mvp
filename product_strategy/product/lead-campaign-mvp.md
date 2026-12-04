@@ -202,12 +202,12 @@ If the AI still finds no real offer or place after the call, no campaign is crea
 
 ### 8. Tracking gate
 
-A campaign can be created without verified tracking, but it cannot start until tracking passes for its action.
+A campaign can be created without a real counted call. It cannot start until the setup check for its action has passed. A call campaign's check is the conversion, call reporting, the call button, and a verified phone number. A form campaign's check is a test submission. The account also needs a working payment method, must not be suspended, and the ad must be approved.
 
 | Campaign action | Tracking that must pass |
 | --- | --- |
-| Calls | A call asset, and a call conversion that counts a call lasting at least 60 seconds |
-| Form | A verified form tag through the connected Tag Manager container |
+| Calls | A setup check before turn-on: the conversion exists and is active, call reporting is on, the call button is on the campaign, and the phone number is verified. A real call lasting at least 60 seconds is the first-days check after turn-on. Shorter calls are shown and are not counted |
+| Form | A verified test submission before turn-on, through the connected Tag Manager container |
 
 Until tracking passes, the campaign is blocked. The owner comes from the existing tracking check. Skipped counts as not passed.
 
@@ -220,7 +220,7 @@ Until tracking passes, the campaign is blocked. The owner comes from the existin
 
 The existing tracking check works only through a connected Tag Manager container. It returns one of five results: skipped, snippet pending, needs a tracking fix, needs manual review, or pass. A form tag installed directly on the site, without Tag Manager, is not verified. Those customers still need the Tag Manager snippet.
 
-**Done when:** a form campaign cannot start unless the check is pass, and a call campaign cannot start unless it has a call asset and a call conversion with a minimum length of 60 seconds.
+**Done when:** a form campaign cannot start unless the test submission passes, and a call campaign cannot start unless the setup check passes. The account also needs a working payment method, must not be suspended, and the ad must be approved. A real counted call is the first-days check after turn-on. The counted length stays 60 seconds.
 
 ### 9. Operator review
 

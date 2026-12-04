@@ -162,10 +162,37 @@ export function buildIntelligenceTestStrategySummaries(
   const createdMicros = recommended.createdBudgetMicros
   const learningMicros = recommended.learningMinimumMicros
   const ceilingMicros = plan.combinedCeilingMicros
+  const campaignMode = recommended.campaignMode
+  const maxCpcMicros = recommended.maxCpcMicros
+  const clicksPerDay = recommended.clicksPerDay
+
+  if (campaignMode === 'learning') {
+    marketing.push(
+      'This is a learning campaign because no clicks per booked job are known yet.',
+    )
+    const divisor = recommended.learningClickDivisor
+    const clicksAssumption = recommended.learningClicksPerDay
+    if (divisor != null || clicksAssumption != null) {
+      marketing.push(
+        `Learning assumptions: bid divisor ${String(divisor ?? '—')}, ${String(clicksAssumption ?? '—')} clicks per day at the learning budget (not a measured close rate).`,
+      )
+    }
+    marketing.push(
+      `Learning max CPC bid ${formatMicros(maxCpcMicros, currency)}; learning daily budget ${formatMicros(recMicros, currency)}${typeof clicksPerDay === 'number' ? ` (about ${clicksPerDay.toFixed(0)} clicks per day at that bid)` : ''}.`,
+    )
+    marketing.push(
+      'The low top-of-page bid from keyword research is market context only; it is not the campaign bid.',
+    )
+  }
+
   marketing.push(
-    `Daily budget recommendation ${formatMicros(recMicros, currency)}; created budget at floor ${formatMicros(createdMicros, currency)}; plan ceiling ${formatMicros(ceilingMicros, currency)}.`,
+    `Daily budget recommendation ${formatMicros(recMicros, currency)}; created budget ${formatMicros(createdMicros, currency)}; plan ceiling ${formatMicros(ceilingMicros, currency)}.`,
   )
-  if (learningMicros == null || learningMicros === undefined) {
+  if (campaignMode === 'learning') {
+    if (learningMicros != null) {
+      marketing.push(`Learning minimum (same as learning daily budget): ${formatMicros(learningMicros, currency)} per day.`)
+    }
+  } else if (learningMicros == null || learningMicros === undefined) {
     marketing.push('Learning minimum: not set (Google did not return a measured cost per click).')
   } else {
     marketing.push(`Learning minimum: ${formatMicros(learningMicros, currency)} per day.`)
@@ -222,6 +249,65 @@ function formatMicros(micros: unknown, currency = 'USD'): string {
   } catch {
     return String(n / 1_000_000)
   }
+}
+
+function formatCurrencyAmount(amount: unknown, currency = 'USD'): string {
+  const n = Number(amount)
+  if (!Number.isFinite(n)) return '—'
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 2 }).format(n)
+  } catch {
+    return String(n)
+  }
+}
+
+export function buildPlanReviewScreenLines(
+  recommended: Record<string, unknown>,
+  currency: string,
+): string[] {
+  const lines: string[] = []
+  const jobValue = recommended.jobValue
+  const status = recommended.grossProfitStatus
+  const estimatedGrossProfit = recommended.estimatedGrossProfit
+  const targetCostPerJob = recommended.targetCostPerJob
+  const campaignMode = recommended.campaignMode
+  const recMicros = recommended.recommendationMicros
+  const clicksPerBookedJob = recommended.clicksPerBookedJob
+  const learningClickDivisor = recommended.learningClickDivisor
+
+  if (Number.isFinite(Number(jobValue))) {
+    lines.push(`Typical job value: ${formatCurrencyAmount(jobValue, currency)} (${currency}).`)
+  }
+  if (status === 'known' && Number.isFinite(Number(estimatedGrossProfit))) {
+    lines.push(
+      `After parts and labor, you keep ${formatCurrencyAmount(estimatedGrossProfit, currency)} (${currency}) on a typical job.`,
+    )
+  } else if (Number.isFinite(Number(estimatedGrossProfit))) {
+    lines.push(
+      `Assumed gross profit after parts and labor: ${formatCurrencyAmount(estimatedGrossProfit, currency)} (${currency}) — this is an assumption (half the job value).`,
+    )
+  }
+  if (Number.isFinite(Number(targetCostPerJob))) {
+    lines.push(
+      `Target cost per booked job: ${formatCurrencyAmount(targetCostPerJob, currency)} (20% of job value). The gross-profit share is not applied yet.`,
+    )
+  }
+  if (campaignMode === 'learning') {
+    lines.push('No booked jobs yet; the campaign is in learning mode.')
+    lines.push('The low top-of-page bid from keyword research is not the campaign bid.')
+    lines.push(`Daily budget: ${formatMicros(recMicros, currency)}.`)
+    if (Number.isFinite(Number(recMicros))) {
+      lines.push(`About ${formatMicros(Number(recMicros) * 30, currency)} per month at that daily amount.`)
+    }
+    lines.push('Google may spend up to 2 times the daily budget on a single day.')
+    if (clicksPerBookedJob == null || clicksPerBookedJob === '') {
+      const divisor = learningClickDivisor ?? 5
+      lines.push(
+        `Learning assumption: ${String(divisor)} clicks per booked job (not a measured close rate).`,
+      )
+    }
+  }
+  return lines
 }
 
 function formatTime(iso: string | null | undefined): string {
@@ -623,6 +709,18 @@ function StepResultBody({
                 <dd>{renderScalar(recommended.bidCapMicros)}</dd>
                 <dt>Clicks per day</dt>
                 <dd>{renderScalar(recommended.clicksPerDay)}</dd>
+                <dt>Learning click divisor</dt>
+                <dd>{renderScalar(recommended.learningClickDivisor)}</dd>
+                <dt>Learning clicks per day (assumption)</dt>
+                <dd>{renderScalar(recommended.learningClicksPerDay)}</dd>
+                <dt>Review screen</dt>
+                <dd>
+                  <ul style={{ margin: 0, paddingLeft: '1.25rem' }}>
+                    {buildPlanReviewScreenLines(recommended, currency).map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </dd>
               </>
             ) : null}
           </>

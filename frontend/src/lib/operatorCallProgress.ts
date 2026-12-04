@@ -95,6 +95,8 @@ function contextForOperatorPosition(source: OperatorPositionSource): OperatorCal
     typicalOrderValue: null,
     weeklyCapacity: null,
     weeklyCapacityStatus: null,
+    grossProfitPerJob: null,
+    grossProfitStatus: null,
     nextBuyerStep: null,
   }
 }

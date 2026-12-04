@@ -11,7 +11,11 @@ The model proposes seeds for the first confirmed offer and may name other offers
 
 ## Runner constraints
 
-Phase id is `keyword-lookup-learning-campaign`. Do not resume `keyword-lookup-scrape-context`, `keyword-lookup-consulting`, or `keyword-lookup-measured`. Build the learning-campaign bid only. Do not change seed prompts, the scrape, the offer-stem gate, or `llmClient.js`. The bid and network edits already shipped; do not revert them.
+Phase id is `keyword-lookup-learning-bid`. Do not resume `keyword-lookup-learning-campaign`, `keyword-lookup-scrape-context`, `keyword-lookup-consulting`, or `keyword-lookup-measured`. A previous plan and judgment for this phase id used the old document. The decisions file has changed. Replan. Do not implement that old judgment.
+
+This phase builds the learning bid, the learning daily budget, the viability warning, the copy gate, the baseline negative list, the stop rule, and the review-screen text. Do not change seed prompts, the scrape, the offer-stem gate, the lookup keep rules, `adsAutoCampaignService.js`, or `llmClient.js`. Do not change `KEYWORD_LOOKUP_COMPLETION_VERSION`. Do not create a Google Ads campaign. Do not read historical Google Ads conversions. The bid and network edits already shipped; do not revert them.
+
+Presence-only location is set when a later build creates the paused campaign. Call tracking is required before a later step un-pauses that campaign. This phase stores both requirements on the strategy and does not create the campaign or the call asset. A client open 24/7 keeps the all-day schedule. No schedule work is in this phase. Local Services Ads are named as an option in the readable strategy and are not set up.
 
 The model proposes the seeds through `completeJson` in `backend/services/ai/llmClient.js`. Code accepts or rejects every proposal, then this step calls Keyword Planner with only the accepted seeds and the one city. Do not add a second model client.
 
@@ -32,7 +36,7 @@ The implementation plan must keep these headings, each with content: `## Files t
 - A missing median no longer leaves the plan `ready` at the floor. Delete the `offer + place` fallback keyword in `generateImmutableMarketingAiPlan` (`leadCampaignRegenerationService.js`, the branch that runs when `lookup.phrases` is missing).
 - `order_value_missing` becomes a blocker. It is a flag today (`constants/leadCampaign.js` and the flag push in `leadCampaignRegenerationService.js`).
 - Off-intent phrases are stored as negatives. The plan no longer sets `negatives` to `[]`, and it does not classify them again. `isOffIntentKeyword` in the plan is not a second filter.
-- The plan keyword schema is `{ text, source }` today (`backend/models/CampaignPlan.js`). `buildProviderIntentFromMarketingAiPlanSlot` sends `{ text, matchType, index }`. `createAdGroupKeyword` takes no bid. All three must carry `maxCpcMicros`. On a learning plan that bid is the created daily budget, not the low top-of-page bid. On a measured plan it is the measured max CPC below. The code still stores the low top-of-page bid until that change is built.
+- The plan keyword schema is `{ text, source }` today (`backend/models/CampaignPlan.js`). `buildProviderIntentFromMarketingAiPlanSlot` sends `{ text, matchType, index }`. `createAdGroupKeyword` takes no bid. All three must carry `maxCpcMicros`. On a learning plan that bid is `learningMaxCpc` from the First campaign section, not the created daily budget and not the low top-of-page bid. On a measured plan it is the measured max CPC below. `generateImmutableMarketingAiPlan` sets the learning bid from `LEARNING_CLICK_DIVISOR` (5) and `LEARNING_CLICKS_PER_DAY` (3) in `backend/constants/leadCampaign.js` and stores those assumptions on the plan slot.
 - Seeds are chosen by the model from the confirmed facts and the stored page text. `expandMeasuredKeywordLookupSeeds` is not the seed path and is not the fallback. Code is the gate. `KEYWORD_LOOKUP_COMPLETION_VERSION` is `measured-v3` today. This change is `measured-v4`, because the kept list changes: a high top-of-page price no longer empties `kept`. A cached `measured-v3` lookup is not reused.
 
 ## Location
@@ -72,7 +76,7 @@ Drop duplicates. No brand seeds. Store each accepted seed and each rejected seed
 
 ## Lookup cache
 
-`findStoredKeywordLookupCompletion` matches fact version, account, currency, geo, language, and `lookupVersion`. A `measured-v1`, `measured-v2`, or `measured-v3` completion must not be reused. This phase stores `lookupVersion: measured-v4`. The version covers the 2,000-character page cap and the 8,000-character total cap. Changing either cap requires a new version.
+`findStoredKeywordLookupCompletion` matches fact version, account, currency, geo, language, and `lookupVersion`. A `measured-v1`, `measured-v2`, or `measured-v3` completion must not be reused. `lookupVersion` is already `measured-v4`. This phase does not bump it. The version covers the 2,000-character page cap and the 8,000-character total cap. Changing either cap requires a new version. The learning-bid, copy, negative, and warning changes do not change which phrases are kept, so they do not need a new lookup version.
 
 ## What to store on each idea
 
@@ -107,15 +111,35 @@ The budget median of high top-of-page bids is market context for a learning plan
 
 Two starting states. Gross profit is half the job value until the owner enters a real gross profit per job. Store `assumedGrossMargin` as `0.5` and `estimatedGrossProfit` as half the plain-number job value. A later plain-number `grossProfitPerJob` replaces that half. It does not change the formula below.
 
-The money aimed at winning one booked job is 20% of the job value. On a $350 job that is $70, which is 40% of the $175 gross profit. Store that as `targetCostPerJob`. It is the cost of the job, not the cost of one click.
+The money aimed at winning one booked job is 20% of the job value. On a $350 job that is $70, which is 40% of the $175 gross profit. Store that as `targetCostPerJob`. It is the cost of the job, not the cost of one click. When a plain-number gross profit is known and `targetCostPerJob` is above that profit, store a loud warning. The warning does not refuse the plan and does not choose the profit share. Until that share is named, `targetCostPerJob` stays 20% of the job value.
 
 The lookup stores market data only: phrases, top-of-page bids, searches, kept, negatives, and flagged. It does not store `maxCpcMicros` or `campaignMode`. `generateImmutableMarketingAiPlan` sets both, because that is where the snapshot `clicksPerBookedJob` is read. A click count added later must change the next plan without waiting on a new Keyword Planner cache.
 
 A phrase with monthly searches but no low bid, or no high bid, is not kept. `drain maintenance` with searches and no bid stays out. `insufficient_measured_keywords` still fires when fewer than 3 phrases are kept, and when `phrases` exist and `kept` is empty. It must not fire only because a low bid was over 20% of the job.
 
-**No measured clicks per booked job.** This is the first campaign when the account has no ads history for this offer. Do not invent a click count. Do not divide $70 by a guess. Mark the plan `campaignMode: learning`.
+**No measured clicks per booked job.** This is the first campaign when the account has no ads history for this offer. Do not invent a measured click count. Mark the plan `campaignMode: learning`. Store and show two assumptions: `learningClickDivisor` is 5, and `learningClicksPerDay` is 3. They are not a measured close rate.
 
-`maxCpcMicros` is the created daily budget, which is the floor, and it is the same on every kept phrase. A starter plan creates $5 a day and has a $10 ceiling, so the learning bid is $5. `bidCapMicros` is that same max CPC, not the median high top-of-page bid. One click must not be priced at the low top-of-page bid. The recommendation is the plan ceiling. That $10 is a spending cap, not the cost of 10 clicks. Show clicks per day as the recommendation divided by the max CPC. On starter that is $10 / $5 = 2. The learning minimum is the floor. Do not refuse `budget_below_ceiling` because the top-of-page median is above the ceiling. The plan stays buildable when the other blockers are clear.
+The learning max CPC uses the lowest low top-of-page bid among the kept phrases, called `lowestLowTopOfPageBid`. It is the same bid on every kept phrase.
+
+`learningMaxCpc = min(lowestLowTopOfPageBid, targetCostPerJob / learningClickDivisor)`
+
+`learningDailyBudget = min(learningMaxCpc * learningClicksPerDay, targetCostPerJob)`
+
+On a $350 job, `targetCostPerJob` is $70. A kept low top-of-page bid of $530 gives `min($530, $70 / 5) = $14`. The daily budget is `min($14 * 3, $70) = $42`, about 3 clicks a day. A cheaper market whose lowest low top-of-page bid is $8 bids $8, because that price is under $14.
+
+`maxCpcMicros` and `bidCapMicros` are `learningMaxCpc`. They are not the $5 floor and not the low top-of-page bid. The recommendation and the learning minimum are `learningDailyBudget`. The created budget is `learningDailyBudget`. Raise the created budget to `FLOOR_DAILY_MICROS` only when the formula is below that floor. Do not raise `learningMaxCpc` to the floor. When the allowable CPC is below $5, the bid stays at the allowable CPC and the review screen says the floor raised the budget only. Do not cap the learning budget at the starter ceiling. A $42 recommendation on a $10 starter ceiling stays $42 and does not add `budget_below_ceiling`. Do not show the $10 ceiling as a second recommendation. Show clicks per day as `learningDailyBudget / learningMaxCpc`. `ready` still requires the copy gate and the negative list below. A viability warning does not by itself refuse the plan.
+
+**Viability warning.** `viabilityBidFraction` is `0.25`. When `learningMaxCpc` is under 25% of `lowestLowTopOfPageBid`, store `viabilityWarning`. On a $350 job and a $530 low top-of-page bid, $14 is about 2.6% of $530, so the warning is stored. The warning states the low top-of-page bid, its currency code, the job value, that the campaign may get few or no impressions, and that no impressions means no learning. Showing the warning is not acceptance. The review screen requires an explicit acknowledgment that stores `viabilityAcknowledged: true`. Until that flag is true, the plan stays reviewable and must not be treated as accepted.
+
+**Currency.** Show the account currency code beside every bid. The 12:50 run was USD, and $530.10 is a dollar low top-of-page bid, not an average cost per click. If a bid's currency code differs from the currency of the job value, refuse with `bid_currency_mismatch`. The same low and high bids on two kept phrases are a Planner grouping note. They are not an error and not a blocker.
+
+**Copy gate.** Drop a headline longer than 30 characters. Drop a description or proof line longer than 90 characters. Do not cut a line mid-word to make it fit. Drop navigation text, including "skip to", "main content", and menu chrome, and drop a line that runs a phone number into the sentence. Drop a price, a guarantee, "same-day," or a license unless the owner or the stored page says it. After that filter, fewer than 3 headlines refuses with `insufficient_headlines`. Fewer than 2 descriptions, or a proof line that fails the same checks, refuses with `insufficient_descriptions`. That plan is not `ready`. A deny-pattern alone is not enough. The minimum counts are required.
+
+**Baseline negatives.** Start from `septic`, `jobs`, `careers`, `diy`, `free`, `how to`, and `parts`. Add the lookup negatives and `jobsNotTaken`. Remove a baseline term when the confirmed offer or `laterOffers` says the client sells that service. A client that does septic work does not get `septic` as a negative. An empty negative list refuses with `negatives_missing`. Do not buy the business name. The review screen states the brand-term decision: the business name is not a keyword unless a human later says to buy it. This phase does not add a control that buys it.
+
+**Stop rule.** Store it on the plan as pause for human review, whichever comes first. It is not a failed campaign. The triggers are about 25 clicks with zero calls, spend of about 2 times `targetCostPerJob` with zero calls, and about 7 days with no meaningful impressions. On a $350 job the dollar trigger is about $140. At a $14 bid that is about 10 clicks, so it arrives before 25 clicks. Ten clicks with zero calls is thin evidence. The rule pauses for a person. It does not declare the campaign a failure. A later watcher reads clicks, spend, calls, and impressions and notifies a person. This phase stores the rule and does not build the watcher. "Meaningful impressions" stays unnamed until that number is set. Calls shorter than 60 seconds are shown in the review and are not counted. The counted call length stays 60 seconds. Before turn-on, call tracking is a setup check: the conversion exists and is active, call reporting is on, the call button is on the campaign, and the phone number is verified. A real counted call is the first-days check after turn-on. A form campaign still needs a test submission before turn-on. This phase names that check and does not build the call asset.
+
+**Review screen.** For a learning plan say: learning campaign, no bookings yet, the top-of-page price is not the bid, the daily amount, about 30 times that amount per month, and that Google may spend up to 2 times the daily budget on a single day. On the $350 / $530 case that is about $42 a day and about $1,260 a month. Do not also show an unexplained $10 recommendation. Do not say monthly searches cover weekly jobs. Searches are not clicks or jobs. Show `keptMonthlySearches` beside weekly capacity as search volume only. When that sum is below capacity times 4, say this city cannot fill that capacity from these searches, and that searches are not jobs. List rejected seeds, and phrases that have searches but no bid, as research gaps. They are not blockers. When the viability warning is present and the job value is about $350, name Local Services Ads as an option. Do not set them up.
 
 A missing order value, including "Not sure", stays the blocker `order_value_missing`. Do not invent a job value so a learning plan can run. Gross profit and `targetCostPerJob` need a plain-number job value.
 
@@ -123,7 +147,7 @@ A missing order value, including "Not sure", stays the blocker `order_value_miss
 
 `maxCpcMicros` is `targetCostPerJob` divided by that count. `bidCapMicros` is that same max CPC. Gross profit stays on the plan as context. It is not a second divisor. If the low top-of-page bid is above this max CPC, keep the phrase and bid the measured max CPC. The ad can show below the top block.
 
-The measured recommendation starts at that max CPC times 10 clicks a day, then caps at the plan ceiling and at one-thirtieth of the job value. Show clicks per day as the capped recommendation divided by the max CPC, including a fraction below 1. A measured max CPC above the daily ceiling does not refuse the plan and does not fire `budget_below_ceiling`. The bid stays the economic max CPC. Spend stays inside the ceiling. Seven clicks on a $350 starter job is a $10 bid against a $10 ceiling: one click a day, status `ready`. Five clicks is a $14 bid: status stays `ready`, and clicks per day are below 1.
+The measured recommendation is that max CPC times 10 clicks a day, then the lower of that amount and `targetCostPerJob`. Do not cap it at the starter ceiling. Show clicks per day as the recommendation divided by the max CPC. A measured max CPC above the starter ceiling does not refuse the plan and does not fire `budget_below_ceiling`. Seven clicks on a $350 job is a $10 bid. Five clicks is a $14 bid. Both stay `ready`.
 
 The learning campaign is replaced when a measured count exists. The next plan uses the measured bid. Do not leave the learning bid in place after that count is known.
 
@@ -131,21 +155,25 @@ If Google returns no idea texts, keep the existing `keyword_lookup_failed` refus
 
 ## Plan
 
-Keywords are the kept phrases, each with its source and `maxCpcMicros`. On a learning plan that bid is the floor. On a measured plan it is `targetCostPerJob` divided by the measured click count. Negatives are the matched terms. Store `campaignMode` as `learning` or `measured`, plus `assumedGrossMargin`, `estimatedGrossProfit`, and `targetCostPerJob`.
+Keywords are the kept phrases, each with its source, its currency code, and `maxCpcMicros`. On a learning plan that bid is `learningMaxCpc`. On a measured plan it is `targetCostPerJob` divided by the measured click count. Negatives are the baseline list after services the client sells are removed, plus the lookup terms and `jobsNotTaken`. Store `campaignMode` as `learning` or `measured`, plus `assumedGrossMargin`, `estimatedGrossProfit`, `targetCostPerJob`, `learningClickDivisor`, `learningClicksPerDay`, `viabilityBidFraction`, `viabilityWarning` when it fires, `viabilityAcknowledged`, the stop rule, the brand-term decision, the call-tracking precondition, and the presence-only requirement for the later paused campaign.
 
 Optional snapshot key `jobsNotTaken` is a list of terms for jobs they do not take, such as `water heater` for a plumber who does not install them. Each term is a negative. An empty or missing key adds nothing and does not block the plan. The model does not invent these terms. No UI writes `jobsNotTaken` in this phase. Tests pass it on a fixture snapshot.
 
-Store `keptMonthlySearches`, the sum of monthly searches of the kept phrases. Show it next to weekly capacity. If the owner gave a weekly capacity and `keptMonthlySearches` is below that capacity times 4, the recommendation says this city cannot fill that capacity and a second city is a separate lookup. Do not change the dollar recommendation from that sum. Do not widen the geo.
+Store `keptMonthlySearches`, the sum of monthly searches of the kept phrases. Show it next to weekly capacity as search volume. Searches are not clicks or jobs. If the owner gave a weekly capacity and `keptMonthlySearches` is below that capacity times 4, say this city cannot fill that capacity from these searches, and that searches are not jobs. A larger search total does not mean the city can fill the jobs. Do not change the dollar recommendation from that sum. Do not widen the geo.
 
 Blockers, added in `constants/leadCampaign.js`:
 
 - `insufficient_measured_keywords` when fewer than 3 phrases are kept.
 - `order_value_missing` when the order value is missing. Remove it from the flag list.
 - `no_keywords` when no seed is accepted.
+- `bid_currency_mismatch` when a bid currency differs from the job-value currency.
+- `insufficient_headlines` when fewer than 3 headlines survive the copy gate.
+- `insufficient_descriptions` when fewer than 2 descriptions survive, or the proof line fails the copy gate.
+- `negatives_missing` when the negative list is empty after the baseline list is applied.
 
-Any of these refuses the plan. Do not write a keyword and do not use the $5 floor as the recommendation.
+Any of these refuses the plan. Do not write a keyword and do not use the $5 floor as the bid or as the recommendation. `ready` means a person may review the strategy. It does not mean the campaign may launch. A viability warning stays on a `ready` plan until the person acknowledges it. Acknowledgment does not create a Google Ads campaign.
 
-When the plan is ready and `campaignMode` is `learning`, the created budget stays the floor, the recommendation is the plan ceiling, the learning minimum is the floor, and `bidCapMicros` is the floor. When `campaignMode` is `measured`, the recommendation is the measured max CPC times 10 clicks a day, capped as above, and `bidCapMicros` is the measured max CPC. The created budget stays the floor. Both modes show clicks per day as the recommendation divided by `maxCpcMicros`.
+When the plan is ready and `campaignMode` is `learning`, the recommendation, the learning minimum, and the created budget are `learningDailyBudget`, and `bidCapMicros` is `learningMaxCpc`. The created budget is raised to `FLOOR_DAILY_MICROS` only when `learningDailyBudget` is below that floor, and that raise does not change the bid. When `campaignMode` is `measured`, the recommendation is the measured max CPC times 10 clicks a day, capped at `targetCostPerJob`, and `bidCapMicros` is the measured max CPC. The created budget follows that recommendation, raised to the floor only when it would otherwise sit below `FLOOR_DAILY_MICROS`. Both modes show clicks per day as the recommendation divided by `maxCpcMicros`. Neither mode is capped at the starter ceiling. Neither mode shows the starter ceiling as a second recommendation.
 
 A dollar recommendation may also stop at weekly capacity only when a measured `clicksPerBookedJob` is known. Store that count and show it. If it is missing, the plan is a learning plan. Do not invent the count and do not convert capacity into a dollar cap. No UI writes `clicksPerBookedJob` in this phase. "Not sure" for capacity does not raise the recommendation. Do not invent a close rate to set the max CPC.
 
@@ -162,7 +190,7 @@ Google Search on. Search partners off. Display off. Update all of these. The val
 
 ## Show
 
-On the intelligence-test `keyword_lookup` step, show the place text, the geo id, the account currency, the model id, the prompt version, the accepted seeds, the rejected seeds with reasons, and `laterOffers`. For each phrase show the searches, average CPC, low bid, high bid, and competition. Show kept and negatives separately. Show `keptMonthlySearches` next to weekly capacity and the city-too-small note when it applies. Do not show page text. On the plan step, show `campaignMode`, the assumed gross margin, the estimated gross profit, `targetCostPerJob`, `maxCpcMicros`, `bidCapMicros`, and clicks per day. An old run that still has `expand_short_seeds` still renders its prompt candidate phrases. The running code still applies the old 20% drop until this section is built.
+On the intelligence-test `keyword_lookup` step, show the place text, the geo id, the account currency, the model id, the prompt version, the accepted seeds, the rejected seeds with reasons, and `laterOffers`. For each phrase show the searches, average CPC, low bid, high bid, competition, and the currency code beside each money figure. When two phrases share the same low and high bids, show a Planner grouping note. Show kept and negatives separately. Show `keptMonthlySearches` next to weekly capacity as searches, not as jobs, and the city note when it applies. Show rejected seeds and phrases with searches but no bid as research gaps. Do not show page text. On the plan step, show `campaignMode`, the assumed gross margin, the estimated gross profit, `targetCostPerJob`, `maxCpcMicros`, `bidCapMicros`, clicks per day, the daily amount, the monthly amount, the 2× daily spend note, the viability warning when it fires, the acknowledgment control, the stop rule, the brand-term decision, the call-tracking precondition, and the presence-only requirement. An old run that still has `expand_short_seeds` still renders its prompt candidate phrases. The running code still bids the $5 floor and recommends the $10 ceiling until this section is built.
 
 ## Tests
 
@@ -183,15 +211,21 @@ On the intelligence-test `keyword_lookup` step, show the place text, the geo id,
 - `plumber` is neither a keyword nor a negative. `drain cleaning` can be kept.
 - `plumbers near me` matches the stem `plumber`.
 - A high bid with no low bid is not kept.
-- A low top-of-page bid over 20% of a plain-number order value is still kept. The lookup does not store `maxCpcMicros`. The plan sets it to the floor and `campaignMode: learning`. `bidCapMicros` equals that floor.
-- A phrase with searches and no bid, such as `drain maintenance`, is not kept. The $530 drain-cleaning case still keeps at least 3 priced phrases, so the plan is not `insufficient_measured_keywords`.
-- A measured `clicksPerBookedJob` of 7 on a $350 job sets `maxCpcMicros` to $10. The starter plan stays `ready`. Clicks per day are 1. A count of 5 sets the bid to $14, stays `ready`, and does not add `budget_below_ceiling`.
+- A low top-of-page bid over 20% of a plain-number order value is still kept. The lookup does not store `maxCpcMicros`. On a $350 job with lowest kept low top-of-page bid $530, the learning plan sets `maxCpcMicros` to $14, the recommendation to $42, clicks per day to 3, and `bidCapMicros` to $14. It stores `viabilityWarning` because $14 is under 25% of $530. It does not add `budget_below_ceiling`. It is `ready` only when at least 3 headlines and 2 descriptions survive the copy gate and the negative list is not empty. `viabilityAcknowledged` stays false until the review control is used. The readable strategy says about $42 a day, about $1,260 a month, and that Google may spend up to 2 times the daily budget on a single day. It does not show $10 as the recommendation and it does not say 580 searches cover 10 jobs a week.
+- A kept low top-of-page bid of $8 on a $350 job sets the learning bid to $8. $8 is not under 25% of $8, so no viability warning is stored.
+- A learning bid below the $5 floor is not raised. Only the created budget is raised to the floor, and the review screen says so.
+- A headline cut mid-word, a headline over 30 characters, a description over 90 characters, navigation text, or a phone number run into a line blocks `ready`. Fewer than 3 surviving headlines or 2 surviving descriptions blocks `ready`.
+- The baseline negatives include `septic`, `jobs`, `careers`, `diy`, `free`, `how to`, and `parts`. A confirmed offer or `laterOffers` entry of septic removes `septic`. An empty negative list refuses with `negatives_missing`.
+- A bid currency that differs from the job-value currency refuses with `bid_currency_mismatch`.
+- The stop rule text says pause for human review, whichever comes first, and names about 25 clicks, about 2 times `targetCostPerJob`, and about 7 days with no meaningful impressions.
+- A phrase with searches and no bid, such as `drain maintenance`, is not kept.
+- A measured `clicksPerBookedJob` of 7 on a $350 job sets `maxCpcMicros` to $10. A count of 5 sets the bid to $14. Both stay `ready` and do not add `budget_below_ceiling`.
 - A missing click count does not invent one. Estimated gross profit is half the job value. A missing order value still refuses with `order_value_missing`.
 - A cached `measured-v3` lookup is not reused.
 - Order value `1,500` does not parse as `1`.
 - Two kept phrases store an ok lookup and the plan refuses with `insufficient_measured_keywords`.
 - The median is the median high bid and does not require the city in the text.
-- `keptMonthlySearches` below weekly capacity times 4 adds the city note and does not change the dollar recommendation.
+- `keptMonthlySearches` below weekly capacity times 4 adds the city note, says searches are not jobs, and does not change the dollar recommendation. A larger search total does not say the searches cover the jobs.
 - A `measured-v1`, `measured-v2`, or `measured-v3` cached lookup is not reused.
 - The run step stores the model id and prompt version `seeds-v3`. It does not store page text.
 - Mock ideas in `googleAdsCampaignClient` / `googleAdsGeoTargetClient.js` include a low bid and competition.
@@ -202,24 +236,26 @@ Do not add a monthly-search minimum. Do not add competitor-name detection. Do no
 
 ## Files this plan may change
 
-- `product_strategy/product/keyword-lookup-measured.md` and `product_strategy/product/ai-intelligence-layer.md` — this phase's rules. The phase id is `keyword-lookup-learning-campaign`.
-- `backend/services/capabilities/adsAutoCampaignService.js` — `buildKeywordLookupPayloadFromIdeas` keeps a high-intent phrase with searches and both top-of-page bids. It does not set `maxCpcMicros` and does not drop a phrase for a high top-of-page price.
-- `backend/constants/leadCampaign.js` — `KEYWORD_LOOKUP_COMPLETION_VERSION` becomes `measured-v4`.
-- `backend/services/capabilities/leadCampaignRegenerationService.js` — sets `campaignMode`, `maxCpcMicros`, `bidCapMicros`, gross-profit fields, clicks per day, and the budget. Does not add `budget_below_ceiling` when the measured bid is above the ceiling.
-- `backend/models/CampaignPlan.js` — store `campaignMode`, `assumedGrossMargin`, `estimatedGrossProfit`, `targetCostPerJob`, and clicks per day on the marketing AI plan.
-- `frontend/src/components/admin/IntelligenceTestRunResults.tsx` — show the mode, the gross-profit assumption, the target cost per job, the max CPC, and clicks per day.
-- `backend/tests/adsAutoCampaignService.test.js` and `backend/tests/leadCampaignRegenerationService.test.js` — replace the assertion that a low bid over 20% of the job is excluded, including the test that expects `maxCpcMicros` to equal the low top-of-page bid.
+- `product_strategy/product/keyword-lookup-measured.md` and `product_strategy/product/ai-intelligence-layer.md` — this phase's rules. The phase id is `keyword-lookup-learning-bid`.
+- `backend/constants/leadCampaign.js` — name `learningClickDivisor` 5, `learningClicksPerDay` 3, `viabilityBidFraction` 0.25, and the baseline negative terms. Add blocker codes `bid_currency_mismatch` and `negatives_missing`. Do not change `KEYWORD_LOOKUP_COMPLETION_VERSION` or the floor and ceiling tables.
+- `backend/services/capabilities/leadCampaignRegenerationService.js` — set the learning bid and budget from the First campaign section. Apply the copy gate, the baseline negatives, the viability warning, the stop rule, and the currency check. Do not raise the bid to the $5 floor. Do not recommend the starter ceiling.
+- `backend/models/CampaignPlan.js` — store `learningClickDivisor`, `learningClicksPerDay`, `viabilityBidFraction`, `viabilityWarning`, `viabilityAcknowledged`, the stop rule, the brand-term decision, and the currency code on the marketing AI plan slot.
+- `backend/api/v1/admin/index.js` — one route that sets `viabilityAcknowledged` on the current plan for an intelligence-test run. It does not create a campaign and it does not un-pause anything.
+- `frontend/src/components/admin/IntelligenceTestRunResults.tsx` and `frontend/src/components/admin/IntelligenceTestRunResults.test.tsx` — the review screen from the Show section, including the acknowledgment control.
+- `backend/tests/leadCampaignRegenerationService.test.js` — the cases in the Tests section for $14, $42, the viability warning, the $8 bid, the floor, the copy gate, and the negatives.
 
-Do not change seed prompts, the scrape, the offer-stem gate, or `llmClient.js`. Do not read historical Google Ads conversions in this phase.
+Do not change `adsAutoCampaignService.js`, seed prompts, the scrape, the offer-stem gate, or `llmClient.js`. Do not read historical Google Ads conversions in this phase. Do not create a Google Ads campaign, a call asset, or a Local Services Ads campaign.
 
 ## Composer batches
 
-1. **Lookup.** Stop the 20% drop in `buildKeywordLookupPayloadFromIdeas`. Keep top-of-page bids on the phrase as market data. Leave `maxCpcMicros` unset. A phrase with no low bid or no high bid is not kept. Bump `KEYWORD_LOOKUP_COMPLETION_VERSION` to `measured-v4`.
+1. **Learning bid.** In `generateImmutableMarketingAiPlan`, when `clicksPerBookedJob` is missing and at least 3 phrases are kept, set `campaignMode` to `learning`. `lowestLowTopOfPageBid` is the lowest low top-of-page bid among kept phrases. `learningMaxCpc` is `min(lowestLowTopOfPageBid, targetCostPerJob / 5)`. `learningDailyBudget` is `min(learningMaxCpc * 3, targetCostPerJob)`. Set `maxCpcMicros` and `bidCapMicros` to `learningMaxCpc` on every kept keyword. Set the recommendation and the learning minimum to `learningDailyBudget`. Set the created budget to `learningDailyBudget`, and raise only that budget to `FLOOR_DAILY_MICROS` when the formula is below the floor. Do not raise the bid. Do not cap any of these at the starter ceiling. Do not add `budget_below_ceiling`. Store `learningClickDivisor` 5 and `learningClicksPerDay` 3. Clicks per day are `learningDailyBudget / learningMaxCpc`. When `learningMaxCpc` is under 25% of `lowestLowTopOfPageBid`, store `viabilityWarning` and leave `viabilityAcknowledged` false.
 
-2. **Plan bid and budget.** In `generateImmutableMarketingAiPlan`, when `clicksPerBookedJob` is missing, set `campaignMode` to `learning` and `maxCpcMicros` to `FLOOR_DAILY_MICROS` on every kept keyword. Set `bidCapMicros` to that same amount. Recommendation is the plan ceiling. Learning minimum is the floor. Show clicks per day as recommendation divided by max CPC. When `clicksPerBookedJob` is a plain number, set `campaignMode` to `measured` and `maxCpcMicros` to 20% of the job value divided by that count. `bidCapMicros` matches it. Cap the recommendation at the ceiling. A measured bid above the ceiling stays `ready` and does not add `budget_below_ceiling`. Show the resulting clicks per day, including a fraction below 1. Store `assumedGrossMargin` `0.5`, `estimatedGrossProfit`, and `targetCostPerJob`. A missing order value still adds `order_value_missing`.
+2. **Copy, negatives, and the stop rule.** Drop headlines, descriptions, and the proof line that fail the copy gate. Refuse `insufficient_headlines`, `insufficient_descriptions`, or `negatives_missing` as specified. Apply the baseline negative list and remove a term the client sells. Store the stop rule, the brand-term decision, the call-tracking precondition, and the presence-only requirement. Refuse `bid_currency_mismatch` when the currencies differ.
 
-3. **Tests and the screen.** A $350 job with a $530 low top-of-page bid keeps the phrase. A no-bid phrase such as `drain maintenance` does not. At least three priced phrases stay kept. The plan is learning, bids $5, recommends $10, shows 2 clicks a day, and is not refused. A fixture click count of 7 bids $10 and stays `ready` with 1 click a day. A count of 5 bids $14, stays `ready`, and does not add `budget_below_ceiling`. A missing order value still refuses.
+3. **Measured bid stays.** When `clicksPerBookedJob` is a plain number, keep `maxCpcMicros` as `targetCostPerJob` divided by that count. Do not apply the divisor 5. Do not cap the recommendation at the starter ceiling. Do not add `budget_below_ceiling` only because the bid is above that ceiling.
+
+4. **Review screen and tests.** The readable strategy and `IntelligenceTestRunResults` follow the Show section. The acknowledgment control sets `viabilityAcknowledged`. A $350 job with lowest kept low top-of-page bid $530 produces max CPC $14, recommendation $42, created budget $42, clicks per day 3, and a viability warning. A lowest low bid of $8 produces max CPC $8 and no warning. A missing order value still refuses. Navigation copy refuses. The screen does not say searches cover jobs and does not show $10 as the recommendation.
 
 ## What to click
 
-Wait until this phase is deployed. Start a new intelligence test with Roto-Rooter, drain cleaning, Austin, and job value 350. Do not deploy again while it is running. Keyword lookup should keep "drain cleaning" and at least two other priced phrases. "drain maintenance" stays out if it has no bid. The plan should be a learning plan, status `ready`, max CPC $5, `bidCapMicros` $5, created budget $5, recommendation $10, about 2 clicks a day, estimated gross profit $175. It should not refuse with "No measured keywords were kept."
+Wait until this phase is deployed. Start a new intelligence test with Roto-Rooter, drain cleaning, Austin, and job value 350. Do not deploy again while it is running. The plan should be a learning plan. Max CPC about $14, recommendation about $42, created budget about $42, about 3 clicks a day, estimated gross profit $175, target cost per job $70. The review screen should show the viability warning, the acknowledgment control, about $1,260 a month, the 2× daily spend note, the stop rule, the brand-term decision, the baseline negatives, and the research gaps. It should not recommend $10 or bid $5. If the scraped lines are navigation or cut mid-word, the plan should be refused for copy, not marked ready. Acknowledging the warning should set `viabilityAcknowledged` and should not create a campaign.

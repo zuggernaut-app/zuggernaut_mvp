@@ -26,6 +26,7 @@ const {
 const { isValidPhone, isValidEmail } = require('../../lib/validation');
 const { parseInternationalPhone } = require('../scraper/phoneUtils');
 const businessContextAdsReadinessService = require('./businessContextAdsReadinessService');
+const { parsePlainNumberOrderValue } = require('./adsAutoCampaignService');
 
 const BusinessContext = mongoose.model('BusinessContext');
 const ScrapeRun = mongoose.model('ScrapeRun');
@@ -265,6 +266,14 @@ async function getOperatorCallContext(businessId) {
       typeof wf.call?.nextBuyerStep === 'string' && NEXT_BUYER_STEPS.includes(wf.call.nextBuyerStep)
         ? wf.call.nextBuyerStep
         : null,
+    grossProfitPerJob:
+      wf.call?.grossProfitStatus === 'known' && typeof wf.call?.grossProfitPerJob === 'number'
+        ? wf.call.grossProfitPerJob
+        : null,
+    grossProfitStatus:
+      wf.call?.grossProfitStatus === 'known' || wf.call?.grossProfitStatus === 'not_sure'
+        ? wf.call.grossProfitStatus
+        : null,
     marketingPlanOperatorOutcomes: doc.marketingPlanOperatorOutcomes ?? {},
   };
 }
@@ -365,6 +374,39 @@ const NEXT_BUYER_STEPS = Object.freeze([
  * @param {unknown} raw
  * @returns {{ weeklyCapacity: number | null, weeklyCapacityStatus: 'known' | 'not_sure' }}
  */
+/**
+ * @param {object} body
+ * @returns {{ grossProfitPerJob: number | null, grossProfitStatus: 'known' | 'not_sure' } | null}
+ */
+function parseGrossProfitFromBody(body) {
+  if (body.grossProfitNotSure === true) {
+    return { grossProfitPerJob: null, grossProfitStatus: 'not_sure' };
+  }
+  if (body.grossProfitPerJob === undefined && body.grossProfitHint === undefined) {
+    return null;
+  }
+  const raw =
+    body.grossProfitPerJob !== undefined && body.grossProfitPerJob !== null
+      ? body.grossProfitPerJob
+      : body.grossProfitHint;
+  if (raw === undefined || raw === null) {
+    return { grossProfitPerJob: null, grossProfitStatus: 'not_sure' };
+  }
+  const s =
+    typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : String(raw).trim();
+  if (!s) {
+    return { grossProfitPerJob: null, grossProfitStatus: 'not_sure' };
+  }
+  if (/^not\s+sure\.?$/i.test(s)) {
+    return { grossProfitPerJob: null, grossProfitStatus: 'not_sure' };
+  }
+  const parsed = parsePlainNumberOrderValue(s);
+  if (parsed === null) {
+    return { grossProfitPerJob: null, grossProfitStatus: 'not_sure' };
+  }
+  return { grossProfitPerJob: parsed, grossProfitStatus: 'known' };
+}
+
 function parseWeeklyCapacityInput(raw) {
   if (raw === 'not_sure') {
     return { weeklyCapacity: null, weeklyCapacityStatus: 'not_sure' };
@@ -446,6 +488,14 @@ function writeConfirmationFactSnapshot(doc, wf, facts) {
     weeklyCapacity: call.weeklyCapacityStatus === 'known' ? call.weeklyCapacity ?? null : null,
     weeklyCapacityStatus: call.weeklyCapacityStatus,
     nextBuyerStep: call.nextBuyerStep,
+    grossProfitPerJob:
+      call.grossProfitStatus === 'known' && typeof call.grossProfitPerJob === 'number'
+        ? call.grossProfitPerJob
+        : null,
+    grossProfitStatus:
+      call.grossProfitStatus === 'known' || call.grossProfitStatus === 'not_sure'
+        ? call.grossProfitStatus
+        : null,
   };
   writeCallPlanFromBusinessHours(wf, hours);
 }
@@ -624,6 +674,15 @@ async function saveCallBusinessAnswers(businessId, body) {
       throw new OperatorCallWorkflowError('Invalid next buyer step.', 'validation_error');
     }
     wf.call = { ...wf.call, nextBuyerStep: step };
+  }
+
+  const grossProfitParsed = parseGrossProfitFromBody(body);
+  if (grossProfitParsed) {
+    wf.call = {
+      ...wf.call,
+      grossProfitPerJob: grossProfitParsed.grossProfitPerJob,
+      grossProfitStatus: grossProfitParsed.grossProfitStatus,
+    };
   }
 
   writeConfirmationFactSnapshot(doc, wf, {
@@ -1183,6 +1242,7 @@ module.exports = {
   clearOperatorFollowUp,
   parseOrderValueHintCap,
   parseWeeklyCapacityInput,
+  parseGrossProfitFromBody,
   NEXT_BUYER_STEPS,
   recordSetupCallConfirmation,
   validateSetupCallHandoffSync,

@@ -72,6 +72,7 @@ const sourcedCopyLineSchema = new mongoose.Schema(
     text: { type: String, required: true, trim: true },
     source: { type: mongoose.Schema.Types.Mixed, required: true },
     maxCpcMicros: { type: Number },
+    bidCapMicros: { type: Number },
     high_bid_above_job_share: { type: Boolean },
   },
   { _id: false }
@@ -99,10 +100,16 @@ const marketingAiPlanSlotSchema = new mongoose.Schema(
     bidCapMicros: { type: Number },
     maxCpcMicros: { type: Number },
     campaignMode: { type: String, enum: ['learning', 'measured'], trim: true },
+    jobValue: { type: Number },
+    grossProfitStatus: { type: String, enum: ['known', 'not_sure'], trim: true },
+    grossProfitAssumptionLabel: { type: String, trim: true },
     assumedGrossMargin: { type: Number },
     estimatedGrossProfit: { type: Number },
     targetCostPerJob: { type: Number },
+    targetCostPerJobGrossProfitShareApplied: { type: Boolean },
     clicksPerDay: { type: Number },
+    learningClickDivisor: { type: Number },
+    learningClicksPerDay: { type: Number },
   },
   { _id: false }
 );

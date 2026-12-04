@@ -41,6 +41,8 @@ const {
   MARKETING_AI_PLAN_INTERNAL_REVIEW_SEND_BACK_REASONS,
   KEYWORD_LOOKUP_REFUSAL_CODES,
   KEYWORD_LOOKUP_COMPLETION_VERSION,
+  LEARNING_CLICK_DIVISOR,
+  LEARNING_CLICKS_PER_DAY,
   RESTRICTED_OFFER_PATTERNS,
   OFF_INTENT_KEYWORD_PATTERNS,
   CALL_KEYWORD_MARKERS,
@@ -460,6 +462,22 @@ function classifyKeywordPhrase(text) {
   const call = phraseHasWholeWordMarker(normalized, CALL_KEYWORD_MARKERS);
   const quote = phraseHasWholeWordMarker(normalized, QUOTE_KEYWORD_MARKERS);
   return { normalized, call, quote, overlap: call && quote };
+}
+
+/**
+ * @param {object[]} keptRows
+ */
+function lowestLowTopOfPageBidAmongKept(keptRows) {
+  let lowest = null;
+  for (const row of keptRows) {
+    const bid = Number(row?.lowTopOfPageBid);
+    if (Number.isFinite(bid) && bid > 0) {
+      if (lowest === null || bid < lowest) {
+        lowest = bid;
+      }
+    }
+  }
+  return lowest;
 }
 
 /**
@@ -976,24 +994,56 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
         );
   const clicksPerBookedJob = parsePlainNumberOrderValue(fields.clicksPerBookedJob);
   const weeklyCapacityPlain = parsePlainNumberOrderValue(fields.weeklyCapacity);
-  const explicitGrossProfitPerJob = parsePlainNumberOrderValue(fields.grossProfitPerJob);
-  const estimatedGrossProfit =
-    explicitGrossProfitPerJob !== null
-      ? explicitGrossProfitPerJob
-      : orderValueCap !== null
-        ? orderValueCap * 0.5
-        : null;
-  const assumedGrossMargin = orderValueCap !== null ? 0.5 : null;
+  const grossProfitStatusField = fields.grossProfitStatus;
+  const grossProfitStatus =
+    grossProfitStatusField === 'known' || grossProfitStatusField === 'not_sure'
+      ? grossProfitStatusField
+      : 'not_sure';
+  let estimatedGrossProfit = null;
+  let assumedGrossMargin = null;
+  let grossProfitAssumptionLabel = null;
+  if (orderValueCap !== null) {
+    if (grossProfitStatus === 'known') {
+      const knownGrossProfit =
+        typeof fields.grossProfitPerJob === 'number'
+          ? fields.grossProfitPerJob
+          : parsePlainNumberOrderValue(fields.grossProfitPerJob);
+      estimatedGrossProfit = knownGrossProfit;
+      assumedGrossMargin =
+        knownGrossProfit !== null && orderValueCap > 0 ? knownGrossProfit / orderValueCap : knownGrossProfit === 0 ? 0 : null;
+    } else {
+      estimatedGrossProfit = orderValueCap * 0.5;
+      assumedGrossMargin = 0.5;
+      grossProfitAssumptionLabel = 'half_of_job_value';
+    }
+  }
   const targetCostPerJob = orderValueCap !== null ? orderValueCap * 0.2 : null;
+  const targetCostPerJobGrossProfitShareApplied = false;
   let campaignMode = null;
   let planMaxCpcMicros = null;
+  let learningClickDivisor = null;
+  let learningClicksPerDay = null;
+  let learningMaxCpcDollars = null;
+  let learningDailyBudgetDollars = null;
   if (orderValueCap !== null && targetCostPerJob !== null && keptRows.length >= 3) {
     if (clicksPerBookedJob !== null) {
       campaignMode = 'measured';
       planMaxCpcMicros = Math.round((targetCostPerJob / clicksPerBookedJob) * MICROS_PER_UNIT);
     } else {
       campaignMode = 'learning';
-      planMaxCpcMicros = accountCtx.floorMicros;
+      learningClickDivisor = LEARNING_CLICK_DIVISOR;
+      learningClicksPerDay = LEARNING_CLICKS_PER_DAY;
+      const lowestLowTopOfPageBid = lowestLowTopOfPageBidAmongKept(keptRows);
+      const capFromTargetJob = targetCostPerJob / LEARNING_CLICK_DIVISOR;
+      learningMaxCpcDollars =
+        lowestLowTopOfPageBid !== null
+          ? Math.min(lowestLowTopOfPageBid, capFromTargetJob)
+          : capFromTargetJob;
+      learningDailyBudgetDollars = Math.min(
+        learningMaxCpcDollars * LEARNING_CLICKS_PER_DAY,
+        targetCostPerJob,
+      );
+      planMaxCpcMicros = Math.round(learningMaxCpcDollars * MICROS_PER_UNIT);
     }
   }
   let cityCapacityNote = null;
@@ -1008,7 +1058,9 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
   if (keptRows.length > 0) {
     keywords = keptRows.map((row) => ({
       text: row.text,
-      ...(planMaxCpcMicros !== null ? { maxCpcMicros: planMaxCpcMicros } : {}),
+      ...(planMaxCpcMicros !== null
+        ? { maxCpcMicros: planMaxCpcMicros, bidCapMicros: planMaxCpcMicros }
+        : {}),
       source: lookupSourceRef(lookupKey, `kept:${row.text}`),
     }));
     if (keptRows.length < 3) {
@@ -1138,24 +1190,33 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     );
   }
 
-  /** @type {{ recommendationMicros: number | null, learningMinimumMicros: number | null, flags: string[] }} */
+  /** @type {{ recommendationMicros: number | null, learningMinimumMicros: number | null, flags: string[], createdBudgetMicros?: number | null }} */
   let budget = { recommendationMicros: null, learningMinimumMicros: null, flags: [] };
   let bidCapMicros = null;
   let clicksPerDay = null;
 
-  if (campaignMode === 'learning' && planMaxCpcMicros !== null) {
+  if (campaignMode === 'learning' && planMaxCpcMicros !== null && learningDailyBudgetDollars !== null) {
+    const learningBudgetMicros = Math.round(learningDailyBudgetDollars * MICROS_PER_UNIT);
+    let createdBudgetMicros = learningBudgetMicros;
+    if (createdBudgetMicros < accountCtx.floorMicros) {
+      createdBudgetMicros = accountCtx.floorMicros;
+    }
     budget = {
-      recommendationMicros: accountCtx.combinedCeilingMicros,
-      learningMinimumMicros: accountCtx.floorMicros,
+      recommendationMicros: learningBudgetMicros,
+      learningMinimumMicros: learningBudgetMicros,
       flags: [],
+      createdBudgetMicros,
     };
     bidCapMicros = planMaxCpcMicros;
-    clicksPerDay = budget.recommendationMicros / planMaxCpcMicros;
+    clicksPerDay =
+      learningMaxCpcDollars !== null && learningMaxCpcDollars > 0
+        ? learningDailyBudgetDollars / learningMaxCpcDollars
+        : null;
   } else if (campaignMode === 'measured' && planMaxCpcMicros !== null && orderValueCap !== null) {
     let recommendationMicros = planMaxCpcMicros * 10;
-    const orderDailyCapMicros = Math.round((orderValueCap / 30) * MICROS_PER_UNIT);
-    if (recommendationMicros > orderDailyCapMicros) {
-      recommendationMicros = orderDailyCapMicros;
+    const targetJobCapMicros = Math.round(targetCostPerJob * MICROS_PER_UNIT);
+    if (recommendationMicros > targetJobCapMicros) {
+      recommendationMicros = targetJobCapMicros;
     }
     if (
       Number.isFinite(capacityDailyCapMicros) &&
@@ -1164,15 +1225,15 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     ) {
       recommendationMicros = capacityDailyCapMicros;
     }
-    let measuredFlags = [];
-    if (recommendationMicros > accountCtx.combinedCeilingMicros) {
-      recommendationMicros = accountCtx.combinedCeilingMicros;
-      measuredFlags = ['recommendation_capped_at_ceiling'];
+    let createdBudgetMicros = recommendationMicros;
+    if (createdBudgetMicros < accountCtx.floorMicros) {
+      createdBudgetMicros = accountCtx.floorMicros;
     }
     budget = {
       recommendationMicros,
       learningMinimumMicros: accountCtx.floorMicros,
-      flags: measuredFlags,
+      flags: [],
+      createdBudgetMicros,
     };
     bidCapMicros = planMaxCpcMicros;
     clicksPerDay = recommendationMicros / planMaxCpcMicros;
@@ -1196,7 +1257,7 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     negatives: planNegatives,
     geoTargetResourceName: lookup?.geoTargetResourceName ?? null,
     languageResourceName: lookup?.languageResourceName ?? null,
-    createdBudgetMicros: accountCtx.floorMicros,
+    createdBudgetMicros: budget.createdBudgetMicros ?? accountCtx.floorMicros,
     recommendationMicros: budget.recommendationMicros,
     recommendationDisplayAmount: microsToDisplay(budget.recommendationMicros, accountCtx.accountCurrencyCode),
     learningMinimumMicros: budget.learningMinimumMicros,
@@ -1207,21 +1268,29 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     bidCapMicros,
     maxCpcMicros: planMaxCpcMicros,
     campaignMode,
+    jobValue: orderValueCap,
+    grossProfitStatus,
+    grossProfitAssumptionLabel,
     assumedGrossMargin,
     estimatedGrossProfit,
     targetCostPerJob,
+    targetCostPerJobGrossProfitShareApplied,
     clicksPerDay,
     keptMonthlySearches: keptMonthlySearches > 0 ? keptMonthlySearches : null,
     weeklyCapacity: weeklyCapacityPlain,
     cityCapacityNote,
     clicksPerBookedJob,
+    learningClickDivisor,
+    learningClicksPerDay,
   };
 
   let alternative = null;
   const secondOffer = offers.find((offer) => offer !== selectedOffer);
   if (secondOffer && blockers.length === 0) {
     const altLearningMinimum =
-      campaignMode === 'learning' ? accountCtx.floorMicros : budget.learningMinimumMicros;
+      campaignMode === 'learning'
+        ? budget.learningMinimumMicros
+        : budget.learningMinimumMicros;
     if (
       Number.isFinite(altLearningMinimum) &&
       altLearningMinimum + (budget.learningMinimumMicros ?? 0) > accountCtx.combinedCeilingMicros

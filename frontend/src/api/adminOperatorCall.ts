@@ -10,6 +10,8 @@ export type OperatorListStatus =
 
 export type WeeklyCapacityStatus = 'known' | 'not_sure'
 
+export type GrossProfitStatus = 'known' | 'not_sure'
+
 export type NextBuyerStep = 'call_back' | 'quote' | 'visit' | 'booking' | 'not_sure'
 
 export type OperatorCallBusinessAnswersPayload = {
@@ -22,6 +24,8 @@ export type OperatorCallBusinessAnswersPayload = {
   orderValueUnknown?: boolean
   weeklyCapacity?: FormDataEntryValue | string | number
   weeklyCapacityNotSure?: boolean
+  grossProfitPerJob?: FormDataEntryValue | string | number
+  grossProfitNotSure?: boolean
   nextBuyerStep?: FormDataEntryValue | NextBuyerStep | string
 }
 
@@ -63,6 +67,8 @@ export type OperatorCallContext = {
   typicalOrderValue: number | null
   weeklyCapacity: number | null
   weeklyCapacityStatus: WeeklyCapacityStatus | null
+  grossProfitPerJob: number | null
+  grossProfitStatus: GrossProfitStatus | null
   nextBuyerStep: NextBuyerStep | null
   marketingPlanOperatorOutcomes?: Record<
     string,

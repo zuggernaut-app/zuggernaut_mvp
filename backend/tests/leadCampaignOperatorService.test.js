@@ -129,6 +129,25 @@ describe('leadCampaignOperatorService', () => {
     expect(version.fields.businessHours).toBe('  Tue–Thu 8–4  ');
   });
 
+  it('confirmation copies gross profit into setup_call_confirmed', async () => {
+    const { bc } = await seedBusiness();
+    await operatorReviewFive(bc);
+    await saveCallBusinessAnswers(bc.businessId, {
+      businessHours: '9–5',
+      orderValueHint: '500',
+      weeklyCapacity: 4,
+      nextBuyerStep: 'quote',
+      grossProfitPerJob: '125',
+    });
+
+    await recordSetupCallConfirmation(bc.businessId, { orderValueHint: '500' });
+
+    const refreshed = await BusinessContext.findOne({ businessId: bc.businessId }).lean();
+    const version = refreshed.factVersions.find((v) => v.source === 'setup_call_confirmed');
+    expect(version.fields.grossProfitStatus).toBe('known');
+    expect(version.fields.grossProfitPerJob).toBe(125);
+  });
+
   it('editing business answers after confirmation leaves the setup_call_confirmed snapshot unchanged', async () => {
     const { bc } = await seedBusiness();
     await operatorReviewFive(bc);
@@ -148,6 +167,37 @@ describe('leadCampaignOperatorService', () => {
     const frozenAfter = afterEdit.factVersions.find((v) => v.source === 'setup_call_confirmed');
     expect(frozenAfter.fields).toEqual(frozen.fields);
     expect(afterEdit.operatorCallWorkflow.call.nextBuyerStep).toBe('booking');
+  });
+
+  it('stores not_sure when gross profit is a range or comma number', async () => {
+    const { bc } = await seedBusiness();
+    const rangeCtx = await saveCallBusinessAnswers(bc.businessId, {
+      businessHours: '9–5',
+      weeklyCapacity: 5,
+      nextBuyerStep: 'quote',
+      grossProfitPerJob: '50-100',
+    });
+    expect(rangeCtx.grossProfitStatus).toBe('not_sure');
+    expect(rangeCtx.grossProfitPerJob).toBeNull();
+
+    const commaCtx = await saveCallBusinessAnswers(bc.businessId, {
+      grossProfitPerJob: '1,500',
+      weeklyCapacity: 5,
+      nextBuyerStep: 'quote',
+    });
+    expect(commaCtx.grossProfitStatus).toBe('not_sure');
+  });
+
+  it('stores known gross profit including zero', async () => {
+    const { bc } = await seedBusiness();
+    const ctx = await saveCallBusinessAnswers(bc.businessId, {
+      businessHours: '9–5',
+      weeklyCapacity: 5,
+      nextBuyerStep: 'quote',
+      grossProfitPerJob: '0',
+    });
+    expect(ctx.grossProfitStatus).toBe('known');
+    expect(ctx.grossProfitPerJob).toBe(0);
   });
 
   it('persists not_sure for capacity and next buyer step', async () => {

@@ -42,6 +42,13 @@ function buildFactFieldsSnapshot(fields) {
     snapshot.businessHours =
       typeof fields.businessHours === 'string' ? fields.businessHours : '';
   }
+  if ('grossProfitPerJob' in fields) {
+    snapshot.grossProfitPerJob =
+      typeof fields.grossProfitPerJob === 'number' ? fields.grossProfitPerJob : null;
+  }
+  if ('grossProfitStatus' in fields) {
+    snapshot.grossProfitStatus = fields.grossProfitStatus ?? null;
+  }
   return snapshot;
 }
 

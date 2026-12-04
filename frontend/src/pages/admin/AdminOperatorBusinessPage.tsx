@@ -510,6 +510,9 @@ export function AdminOperatorBusinessPage(): ReactElement {
                           : weeklyCapacityRaw != null && String(weeklyCapacityRaw).trim() !== ''
                             ? { weeklyCapacity: weeklyCapacityRaw }
                             : {}),
+                        ...(fd.get('grossProfitNotSure') === 'on'
+                          ? { grossProfitNotSure: true }
+                          : { grossProfitPerJob: fd.get('grossProfitPerJob') ?? undefined }),
                         nextBuyerStep: fd.get('nextBuyerStep') ?? undefined,
                       }),
                     )
@@ -571,6 +574,25 @@ export function AdminOperatorBusinessPage(): ReactElement {
                           : (context.orderValueHint ?? '')
                       }
                     />
+                  </label>
+                  <label>
+                    After parts and labor, about how many dollars do you keep on a typical job?
+                    <input
+                      name="grossProfitPerJob"
+                      defaultValue={
+                        context.grossProfitStatus === 'known' && context.grossProfitPerJob != null
+                          ? String(context.grossProfitPerJob)
+                          : ''
+                      }
+                    />
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      name="grossProfitNotSure"
+                      defaultChecked={context.grossProfitStatus === 'not_sure'}
+                    />{' '}
+                    Not sure (gross profit after parts and labor)
                   </label>
                   <label><input type="checkbox" name="orderValueUnknown" /> Unknown order value (needs follow-up)</label>
                   <button type="submit" className="btn btn-primary">Save</button>

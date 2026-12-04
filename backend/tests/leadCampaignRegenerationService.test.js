@@ -706,7 +706,7 @@ describe('immutable marketing AI plan', () => {
     expect(result.plan?.recommended?.clicksPerBookedJob ?? null).toBeNull();
   });
 
-  it('builds a learning plan at floor bid and ceiling recommendation for a $350 job', async () => {
+  it('builds a learning plan at $14 bid and $42 budget for a $350 job with high top-of-page bids', async () => {
     const User = mongoose.model('User');
     const BusinessContext = mongoose.model('BusinessContext');
     const IntegrationConnection = mongoose.model('IntegrationConnection');
@@ -798,16 +798,106 @@ describe('immutable marketing AI plan', () => {
     expect(result.plan?.status).toBe('ready');
     const rec = result.plan?.recommended;
     expect(rec?.campaignMode).toBe('learning');
-    expect(rec?.maxCpcMicros).toBe(5_000_000);
-    expect(rec?.bidCapMicros).toBe(5_000_000);
-    expect(rec?.createdBudgetMicros).toBe(5_000_000);
-    expect(rec?.recommendationMicros).toBe(10_000_000);
+    expect(rec?.maxCpcMicros).toBe(14_000_000);
+    expect(rec?.bidCapMicros).toBe(14_000_000);
+    expect(rec?.createdBudgetMicros).toBe(42_000_000);
+    expect(rec?.recommendationMicros).toBe(42_000_000);
+    expect(rec?.learningMinimumMicros).toBe(42_000_000);
     expect(rec?.estimatedGrossProfit).toBe(175);
     expect(rec?.targetCostPerJob).toBe(70);
-    expect(rec?.clicksPerDay).toBe(2);
-    expect(rec?.keywords?.every((row) => row.maxCpcMicros === 5_000_000)).toBe(true);
+    expect(rec?.clicksPerDay).toBe(3);
+    expect(rec?.learningClickDivisor).toBe(5);
+    expect(rec?.learningClicksPerDay).toBe(3);
+    expect(rec?.keywords?.every((row) => row.maxCpcMicros === 14_000_000)).toBe(true);
     expect(result.plan?.blockers ?? []).toHaveLength(0);
     expect(result.plan?.flags ?? []).not.toContain('budget_below_ceiling');
+  });
+
+  it('learning plan bids $8 when the lowest kept low top-of-page bid is $8', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const IntegrationConnection = mongoose.model('IntegrationConnection');
+    const { KEYWORD_LOOKUP_COMPLETION_VERSION } = require('../constants/leadCampaign');
+    const user = await User.create({ email: `learning-8-${Date.now()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      websiteUrl: 'https://learning-8.example',
+      services: ['Drain cleaning'],
+      serviceAreas: ['Austin'],
+      orderValueHint: '350',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Drain cleaning'],
+            serviceAreas: ['Austin'],
+            orderValueHint: '350',
+            websiteUrl: 'https://learning-8.example',
+            businessCountry: 'US',
+            whoBuysToday: 'Owners',
+            howBuyersContact: 'Phone',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+            businessHours: '9-5',
+          },
+        },
+      ],
+      keywordLookupCompletions: [
+        {
+          ok: true,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: 'geoTargetConstants/2001',
+          languageResourceName: 'languageConstants/1000',
+          place: 'Austin',
+          kept: [
+            { text: 'drain cleaning', monthlySearches: 60, lowTopOfPageBid: 8, highTopOfPageBid: 30 },
+            { text: 'drain cleaning near me', monthlySearches: 30, lowTopOfPageBid: 12, highTopOfPageBid: 40 },
+            { text: 'emergency drain cleaning', monthlySearches: 40, lowTopOfPageBid: 20, highTopOfPageBid: 50 },
+          ],
+          negatives: [],
+          phrases: [],
+          serviceMedians: { 'Drain cleaning': 40 },
+          budgetMedian: 40,
+          keptCount: 3,
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [
+              {
+                url: 'https://learning-8.example/',
+                title: 'Drain cleaning',
+                text: 'Drain cleaning'.repeat(20),
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await IntegrationConnection.create({
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      connectionHealth: 'connected',
+      providerIdentifiers: { customerId: '1234567890', loginCustomerId: '9999999999' },
+    });
+
+    const result = await generateImmutableMarketingAiPlan(bc.businessId);
+    const rec = result.plan?.recommended;
+    expect(rec?.maxCpcMicros).toBe(8_000_000);
+    expect(rec?.bidCapMicros).toBe(8_000_000);
   });
 
   async function planWithMeasuredClicks(clicksPerBookedJob) {
@@ -901,8 +991,8 @@ describe('immutable marketing AI plan', () => {
     expect(rec?.campaignMode).toBe('measured');
     expect(rec?.maxCpcMicros).toBe(10_000_000);
     expect(rec?.bidCapMicros).toBe(10_000_000);
-    expect(rec?.recommendationMicros).toBe(10_000_000);
-    expect(rec?.clicksPerDay).toBe(1);
+    expect(rec?.recommendationMicros).toBe(70_000_000);
+    expect(rec?.clicksPerDay).toBe(7);
     expect((result.plan?.blockers ?? []).some((b) => b.code === 'budget_below_ceiling')).toBe(false);
   });
 
@@ -911,7 +1001,8 @@ describe('immutable marketing AI plan', () => {
     expect(result.plan?.status).toBe('ready');
     const rec = result.plan?.recommended;
     expect(rec?.maxCpcMicros).toBe(14_000_000);
-    expect(rec?.clicksPerDay).toBeCloseTo(10_000_000 / 14_000_000, 5);
+    expect(rec?.recommendationMicros).toBe(70_000_000);
+    expect(rec?.clicksPerDay).toBe(5);
     expect((result.plan?.blockers ?? []).some((b) => b.code === 'budget_below_ceiling')).toBe(false);
   });
 
@@ -987,5 +1078,142 @@ describe('immutable marketing AI plan', () => {
     const result = await generateImmutableMarketingAiPlan(bc.businessId);
     expect(result.plan?.status).toBe('refused');
     expect(result.plan?.blockers?.some((b) => b.code === 'order_value_missing')).toBe(true);
+  });
+
+  async function learningPlanWithGrossProfitFields(grossProfitFields) {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const IntegrationConnection = mongoose.model('IntegrationConnection');
+    const { KEYWORD_LOOKUP_COMPLETION_VERSION } = require('../constants/leadCampaign');
+    const user = await User.create({ email: `gp-${Date.now()}-${Math.random()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      websiteUrl: 'https://gp-plan.example',
+      services: ['Drain cleaning'],
+      serviceAreas: ['Austin'],
+      orderValueHint: '350',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Drain cleaning'],
+            serviceAreas: ['Austin'],
+            orderValueHint: '350',
+            websiteUrl: 'https://gp-plan.example',
+            businessCountry: 'US',
+            whoBuysToday: 'Owners',
+            howBuyersContact: 'Phone',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+            businessHours: '9-5',
+            ...grossProfitFields,
+          },
+        },
+      ],
+      keywordLookupCompletions: [
+        {
+          ok: true,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: 'geoTargetConstants/2001',
+          languageResourceName: 'languageConstants/1000',
+          place: 'Austin',
+          kept: [
+            { text: 'drain cleaning', monthlySearches: 60, lowTopOfPageBid: 530, highTopOfPageBid: 600 },
+            { text: 'drain cleaning near me', monthlySearches: 30, lowTopOfPageBid: 20, highTopOfPageBid: 40 },
+            { text: 'emergency drain cleaning', monthlySearches: 40, lowTopOfPageBid: 15, highTopOfPageBid: 30 },
+          ],
+          negatives: [],
+          phrases: [],
+          serviceMedians: { 'Drain cleaning': 40 },
+          budgetMedian: 40,
+          keptCount: 3,
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [
+              {
+                url: 'https://gp-plan.example/',
+                title: 'Drain cleaning',
+                text: 'Drain cleaning'.repeat(20),
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await IntegrationConnection.create({
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      connectionHealth: 'connected',
+      providerIdentifiers: { customerId: '1234567890', loginCustomerId: '9999999999' },
+    });
+    return generateImmutableMarketingAiPlan(bc.businessId);
+  }
+
+  it('uses known gross profit on the plan slot', async () => {
+    const result = await learningPlanWithGrossProfitFields({
+      grossProfitStatus: 'known',
+      grossProfitPerJob: 100,
+    });
+    const rec = result.plan?.recommended;
+    expect(result.plan?.status).toBe('ready');
+    expect(rec?.estimatedGrossProfit).toBe(100);
+    expect(rec?.assumedGrossMargin).toBeCloseTo(100 / 350);
+    expect(rec?.grossProfitStatus).toBe('known');
+    expect(rec?.grossProfitAssumptionLabel == null).toBe(true);
+    expect(rec?.targetCostPerJobGrossProfitShareApplied).toBe(false);
+  });
+
+  it('treats gross profit 0 as a known number', async () => {
+    const result = await learningPlanWithGrossProfitFields({
+      grossProfitStatus: 'known',
+      grossProfitPerJob: 0,
+    });
+    const rec = result.plan?.recommended;
+    expect(result.plan?.status).toBe('ready');
+    expect(rec?.estimatedGrossProfit).toBe(0);
+    expect(rec?.assumedGrossMargin).toBe(0);
+  });
+
+  it('keeps the half-job assumption when gross profit is not sure', async () => {
+    const result = await learningPlanWithGrossProfitFields({
+      grossProfitStatus: 'not_sure',
+      grossProfitPerJob: null,
+    });
+    const rec = result.plan?.recommended;
+    expect(rec?.estimatedGrossProfit).toBe(175);
+    expect(rec?.assumedGrossMargin).toBe(0.5);
+    expect(rec?.grossProfitAssumptionLabel).toBe('half_of_job_value');
+  });
+
+  it('treats a missing gross profit answer like not sure', async () => {
+    const result = await learningPlanWithGrossProfitFields({});
+    const rec = result.plan?.recommended;
+    expect(rec?.estimatedGrossProfit).toBe(175);
+    expect(rec?.grossProfitStatus).toBe('not_sure');
+    expect(rec?.grossProfitAssumptionLabel).toBe('half_of_job_value');
+  });
+
+  it('does not refuse when gross profit exceeds job value', async () => {
+    const result = await learningPlanWithGrossProfitFields({
+      grossProfitStatus: 'known',
+      grossProfitPerJob: 500,
+    });
+    expect(result.plan?.status).toBe('ready');
+    expect(result.plan?.recommended?.estimatedGrossProfit).toBe(500);
   });
 });

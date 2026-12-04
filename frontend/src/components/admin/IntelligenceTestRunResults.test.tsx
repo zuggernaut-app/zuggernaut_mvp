@@ -69,16 +69,22 @@ const readyPlanDetail: IntelligenceTestRunDetail = {
           keywords: [{ text: 'salon and spa software round rock texas' }],
           headlines: [{ text: 'Get a quote' }],
           descriptions: [{ text: 'Trusted software' }],
-          recommendationMicros: 5_000_000,
-          createdBudgetMicros: 5_000_000,
-          learningMinimumMicros: null,
+          recommendationMicros: 42_000_000,
+          createdBudgetMicros: 42_000_000,
+          learningMinimumMicros: 42_000_000,
           campaignMode: 'learning',
+          jobValue: 350,
+          grossProfitStatus: 'not_sure',
+          grossProfitAssumptionLabel: 'half_of_job_value',
           assumedGrossMargin: 0.5,
           estimatedGrossProfit: 175,
           targetCostPerJob: 70,
-          maxCpcMicros: 5_000_000,
-          bidCapMicros: 5_000_000,
-          clicksPerDay: 2,
+          targetCostPerJobGrossProfitShareApplied: false,
+          maxCpcMicros: 14_000_000,
+          bidCapMicros: 14_000_000,
+          clicksPerDay: 3,
+          learningClickDivisor: 5,
+          learningClicksPerDay: 3,
         },
         alternative: null,
       },
@@ -98,6 +104,38 @@ describe('buildIntelligenceTestStrategySummaries', () => {
     expect(summaries.business.some((l) => l.includes('15 pages'))).toBe(true)
     expect(summaries.marketing.some((l) => l.includes('Website form leads'))).toBe(true)
     expect(summaries.marketing.some((l) => l.includes('salon and spa software round rock texas'))).toBe(true)
+  })
+
+  it('states learning campaign bid assumptions and that top-of-page is not the bid', () => {
+    const learningDetail: IntelligenceTestRunDetail = {
+      ...readyPlanDetail,
+      run: {
+        ...readyPlanDetail.run,
+        formInputs: { ...readyPlanDetail.run.formInputs, jobValue: '350' },
+      },
+      steps: [
+        readyPlanDetail.steps[0],
+        {
+          ...readyPlanDetail.steps[1],
+          result: {
+            ...readyPlanDetail.steps[1].result,
+            blockers: [],
+            recommended: {
+              ...(readyPlanDetail.steps[1].result as { recommended: Record<string, unknown> }).recommended,
+            },
+          },
+        },
+      ],
+    }
+    const summaries = buildIntelligenceTestStrategySummaries(learningDetail, 'USD')
+    expect(
+      summaries.marketing.some((l) =>
+        l.includes('learning campaign because no clicks per booked job are known'),
+      ),
+    ).toBe(true)
+    expect(summaries.marketing.some((l) => l.includes('bid divisor 5'))).toBe(true)
+    expect(summaries.marketing.some((l) => l.includes('not the campaign bid'))).toBe(true)
+    expect(summaries.marketing.some((l) => l.includes('Learning max CPC bid'))).toBe(true)
   })
 })
 
@@ -168,6 +206,38 @@ describe('IntelligenceTestRunResults', () => {
     expect(screen.getByText('learning')).toBeInTheDocument()
     expect(screen.getByText('Target cost per job')).toBeInTheDocument()
     expect(screen.getByText('Clicks per day')).toBeInTheDocument()
+    expect(screen.getByText('Learning click divisor')).toBeInTheDocument()
+    expect(screen.getByText('Learning clicks per day (assumption)')).toBeInTheDocument()
+    expect(screen.getByText('Review screen')).toBeInTheDocument()
+    expect(screen.getByText(/this is an assumption/i)).toBeInTheDocument()
+    expect(screen.getByText(/gross-profit share is not applied yet/i)).toBeInTheDocument()
+    expect(screen.getByText(/Learning assumption: 5 clicks per booked job/i)).toBeInTheDocument()
+  })
+
+  it('shows known gross profit on the plan review screen without calling it an assumption', () => {
+    const knownGrossDetail: IntelligenceTestRunDetail = {
+      ...readyPlanDetail,
+      steps: [
+        readyPlanDetail.steps[0],
+        {
+          ...readyPlanDetail.steps[1],
+          result: {
+            ...readyPlanDetail.steps[1].result,
+            blockers: [],
+            recommended: {
+              ...(readyPlanDetail.steps[1].result as { recommended: Record<string, unknown> }).recommended,
+              grossProfitStatus: 'known',
+              grossProfitAssumptionLabel: null,
+              estimatedGrossProfit: 120,
+              assumedGrossMargin: 120 / 350,
+            },
+          },
+        },
+      ],
+    }
+    render(<IntelligenceTestRunResults detail={knownGrossDetail} />)
+    expect(screen.getByText(/you keep \$120.00/i)).toBeInTheDocument()
+    expect(screen.queryByText(/this is an assumption \(half the job value\)/i)).not.toBeInTheDocument()
   })
 
   it('hides readable strategy sections while the run is still running', () => {

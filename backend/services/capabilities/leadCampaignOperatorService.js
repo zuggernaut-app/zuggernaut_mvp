@@ -108,7 +108,21 @@ function readOperatorCallWorkflowFields(doc) {
         ? null
         : undefined;
   const nextBuyerStep = typeof call.nextBuyerStep === 'string' ? call.nextBuyerStep.trim() : '';
-  return { businessHours, weeklyCapacityStatus, weeklyCapacity, nextBuyerStep };
+  const grossProfitStatus = call.grossProfitStatus;
+  const grossProfitPerJob =
+    grossProfitStatus === 'known' && typeof call.grossProfitPerJob === 'number'
+      ? call.grossProfitPerJob
+      : grossProfitStatus === 'not_sure'
+        ? null
+        : undefined;
+  return {
+    businessHours,
+    weeklyCapacityStatus,
+    weeklyCapacity,
+    nextBuyerStep,
+    grossProfitStatus,
+    grossProfitPerJob,
+  };
 }
 
 /**
@@ -330,6 +344,14 @@ async function recordSetupCallConfirmation(businessId, body) {
 
   const frozenCapacity =
     callFacts.weeklyCapacityStatus === 'known' ? callFacts.weeklyCapacity ?? null : null;
+  const frozenGrossProfitStatus =
+    callFacts.grossProfitStatus === 'known' || callFacts.grossProfitStatus === 'not_sure'
+      ? callFacts.grossProfitStatus
+      : 'not_sure';
+  const frozenGrossProfitPerJob =
+    frozenGrossProfitStatus === 'known' && typeof callFacts.grossProfitPerJob === 'number'
+      ? callFacts.grossProfitPerJob
+      : null;
 
   const liveSet = {
     businessName: doc.businessName,
@@ -346,6 +368,8 @@ async function recordSetupCallConfirmation(businessId, body) {
     weeklyCapacityStatus: callFacts.weeklyCapacityStatus,
     nextBuyerStep: callFacts.nextBuyerStep,
     businessHours: callFacts.businessHours,
+    grossProfitStatus: frozenGrossProfitStatus,
+    grossProfitPerJob: frozenGrossProfitPerJob,
   };
 
   const frozenSnapshot = {
@@ -354,6 +378,8 @@ async function recordSetupCallConfirmation(businessId, body) {
     weeklyCapacityStatus: callFacts.weeklyCapacityStatus,
     nextBuyerStep: callFacts.nextBuyerStep,
     businessHours: callFacts.businessHours,
+    grossProfitStatus: frozenGrossProfitStatus,
+    grossProfitPerJob: frozenGrossProfitPerJob,
     boundScrapeRunId: boundScrapeRunId ? String(boundScrapeRunId) : null,
   };
 
