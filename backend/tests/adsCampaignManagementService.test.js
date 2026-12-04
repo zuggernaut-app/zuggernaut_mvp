@@ -111,6 +111,86 @@ describe('adsCampaignManagementService', () => {
     expect(updateCampaignBudget).not.toHaveBeenCalled();
   });
 
+  it('refuses enable while stop-watch review is waiting on the marketing AI plan build', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const SetupRun = mongoose.model('SetupRun');
+    const IntegrationArtifact = mongoose.model('IntegrationArtifact');
+    const MarketingAiPlan = mongoose.model('MarketingAiPlan');
+    const MarketingAiPlanBuild = mongoose.model('MarketingAiPlanBuild');
+
+    const user = await User.create({ email: `sw-enable-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      confirmedAt: new Date(),
+      websiteUrl: 'https://acme.example',
+    });
+    const run = await SetupRun.create({ businessId: bc.businessId, status: 'SUCCEEDED' });
+    const campaignResourceName = 'customers/1234567890/campaigns/99';
+    await IntegrationArtifact.create({
+      setupRunId: run._id,
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      artifactType: 'ads_campaign',
+      externalId: campaignResourceName,
+      metadata: { budgetResourceName: 'customers/1234567890/campaignBudgets/42' },
+      idempotencyKey: `sw-${run._id}-campaign`,
+    });
+    await IntegrationArtifact.create({
+      setupRunId: run._id,
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      artifactType: 'ads_campaign_budget',
+      externalId: 'customers/1234567890/campaignBudgets/42',
+      idempotencyKey: `sw-${run._id}-budget`,
+    });
+
+    const plan = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'built',
+      frozenInputKey: `sw-plan-${Date.now()}`,
+      frozenInputs: {},
+      factVersion: 1,
+      recommended: {
+        slot: 'recommended',
+        action: 'calls',
+        offer: 'Plumbing',
+        place: 'Austin',
+        createdBudgetMicros: 10_000_000,
+        targetCostPerJob: 70,
+      },
+    });
+    await MarketingAiPlanBuild.create({
+      businessId: bc.businessId,
+      planId: plan._id,
+      status: 'built',
+      slots: {
+        recommended: {
+          slot: 'recommended',
+          status: 'readback_ok',
+          campaignResourceName,
+          stopWatchReport: {
+            recommendation: 'stop_rule',
+            pauseStatus: 'confirmed',
+          },
+        },
+      },
+    });
+
+    getAdsCampaignLiveState.mockResolvedValue({
+      status: 'PAUSED',
+      budgetResourceName: 'customers/1234567890/campaignBudgets/42',
+      amountMicros: 10_000_000,
+      source: 'google_ads_api_mock',
+    });
+
+    await expect(
+      enableCampaignForBusiness(user._id.toString(), bc.businessId.toString())
+    ).rejects.toMatchObject({ code: 'campaign_stop_watch_review_pending' });
+
+    expect(enableAdsCampaign).not.toHaveBeenCalled();
+  });
+
   it('pauseCampaignForBusiness calls provider pause when not already paused', async () => {
     const { user, bc } = await seedBusinessWithCampaign();
     getAdsCampaignLiveState

@@ -30,6 +30,11 @@ async function main() {
       workflowType: 'disapprovalPollWorkflow',
       cron: '0 */2 * * *',
     },
+    {
+      scheduleId: 'lead-campaign-stop-watch-daily',
+      workflowType: 'campaignStopWatchDailyWorkflow',
+      cron: '0 6 * * *',
+    },
   ];
 
   for (const spec of schedules) {

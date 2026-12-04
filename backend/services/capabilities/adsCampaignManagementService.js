@@ -20,6 +20,11 @@ const { isPlatformAdminUser } = require('../../api/v1/lib/platformAdminBusinessA
 
 const IntegrationArtifact = mongoose.model('IntegrationArtifact');
 const BusinessContext = mongoose.model('BusinessContext');
+const {
+  assertCampaignEnableNotBlockedByStopWatch,
+  lockCampaignStopWatchThresholdsForResource,
+  CampaignStopWatchError,
+} = require('./leadCampaignTrackingService');
 
 const logger = createLogger({ name: 'adsCampaignManagementService' });
 
@@ -231,6 +236,16 @@ async function enableCampaignForBusiness(userId, businessIdRaw) {
     userId,
     businessIdRaw
   );
+
+  try {
+    await assertCampaignEnableNotBlockedByStopWatch(businessId, campaignResourceName);
+    await lockCampaignStopWatchThresholdsForResource(businessId, campaignResourceName);
+  } catch (err) {
+    if (err instanceof CampaignStopWatchError) {
+      throw new AdsCampaignManagementError(err.message, err.code);
+    }
+    throw err;
+  }
 
   const liveBefore = await getAdsCampaignLiveState({ businessId, campaignResourceName });
   if (liveBefore.status === 'ENABLED') {

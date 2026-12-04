@@ -23,7 +23,13 @@ const {
   MembershipCheckError,
 } = require('../../lib/auth/membershipCheck');
 const { getLeadCampaignSet, updateSlot, bumpDesiredStateVersion } = require('./leadCampaignSetService');
-const { isTrackingPassedForAction, refreshTrackingStatusForBusiness } = require('./leadCampaignTrackingService');
+const {
+  isTrackingPassedForAction,
+  refreshTrackingStatusForBusiness,
+  assertCampaignEnableNotBlockedByStopWatch,
+  lockCampaignStopWatchThresholdsForResource,
+  CampaignStopWatchError,
+} = require('./leadCampaignTrackingService');
 const { resolveBlockedState } = require('./blockedStateResolver');
 const {
   mapManagementError,
@@ -498,6 +504,16 @@ async function enableCampaignSlotForBusiness(userId, businessIdRaw, slot) {
     return { outcome: 'no_op_already_enabled', status: liveBefore.status, slot };
   }
 
+  try {
+    await assertCampaignEnableNotBlockedByStopWatch(businessId, campaignResourceName);
+    await lockCampaignStopWatchThresholdsForResource(businessId, campaignResourceName);
+  } catch (err) {
+    if (err instanceof CampaignStopWatchError) {
+      throw new AdsCampaignManagementError(err.message, err.code);
+    }
+    throw err;
+  }
+
   const version = slotDoc.desiredStateVersion ?? 0;
   await updateSlot(
     businessId,
@@ -721,7 +737,10 @@ async function reconcilePendingEnablesForBusiness(businessId) {
     if (slotDoc.pendingProviderChange.type === 'enable' && slotDoc.desiredState === 'enabled') {
       try {
         const artifact = await loadSlotCampaignArtifact(businessId, slot);
-        await enableAdsCampaign({ businessId, campaignResourceName: artifact.externalId });
+        const campaignResourceName = String(artifact.externalId).trim();
+        await assertCampaignEnableNotBlockedByStopWatch(businessId, campaignResourceName);
+        await lockCampaignStopWatchThresholdsForResource(businessId, campaignResourceName);
+        await enableAdsCampaign({ businessId, campaignResourceName });
         await updateSlot(businessId, slot, { pendingProviderChange: undefined });
         reconciled += 1;
       } catch (err) {

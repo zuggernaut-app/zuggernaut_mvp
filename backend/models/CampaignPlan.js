@@ -190,6 +190,30 @@ const marketingAiPlanBuildSlotSchema = new mongoose.Schema(
     lastError: { type: String, trim: true },
     reconciledAt: { type: Date },
     readBackAt: { type: Date },
+    /** `campaign-stop-watch` — locked before turn-on; counts from `stopWatchFirstEnabledAt`. */
+    stopWatchClickThreshold: { type: Number },
+    stopWatchSpendThresholdAmount: { type: Number },
+    stopWatchSpendThresholdLockedAt: { type: Date },
+    stopWatchJobLedger: { type: [mongoose.Schema.Types.Mixed], default: undefined },
+    stopWatchFirstEnabledAt: { type: Date },
+    stopWatchThresholdCrossedOnDay: { type: String, trim: true },
+    stopWatchPauseClaim: { type: mongoose.Schema.Types.Mixed },
+    /** Legacy single report; prefer `stopWatchReports`. */
+    stopWatchReport: { type: mongoose.Schema.Types.Mixed },
+    stopWatchReports: { type: [mongoose.Schema.Types.Mixed], default: undefined },
+    stopWatchLiveStatusLines: {
+      type: [
+        {
+          status: { type: String, trim: true, required: true },
+          recordedAt: { type: Date, required: true },
+        },
+      ],
+      default: undefined,
+    },
+    shownClicksPerMarkedJob: { type: Number },
+    stopWatchLearnedClickMinimum: { type: Number },
+    stopWatchLearnedSpendMinimum: { type: Number },
+    stopWatchLearnedJobMinimum: { type: Number },
   },
   { _id: false }
 );

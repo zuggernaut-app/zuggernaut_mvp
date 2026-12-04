@@ -262,6 +262,13 @@ const MARKETING_AI_PLAN_PROVIDER_OBJECT_TYPES = Object.freeze([
 const MARKETING_AI_PLAN_BUILD_MAX_ATTEMPTS = 3;
 const MARKETING_AI_PLAN_BUILD_CLAIM_TTL_MS = 15 * 60 * 1000;
 
+/** Stop-watch click threshold stored on the marketing AI plan build before turn-on (`campaign-stop-watch`). */
+const CAMPAIGN_STOP_WATCH_CLICK_THRESHOLD = 25;
+/** Spend stop threshold is this multiple of `targetCostPerJob` at lock time (`campaign-stop-watch`). */
+const CAMPAIGN_STOP_WATCH_SPEND_MULTIPLIER = 2;
+/** Counted calls on the call report use at least this many seconds (`campaign-stop-watch`). */
+const CAMPAIGN_STOP_WATCH_COUNTED_CALL_SECONDS = 60;
+
 /** Learning-plan bid divisor — not a measured close rate (`keyword-lookup-learning-bid`). */
 const LEARNING_CLICK_DIVISOR = 5;
 /** Assumed learning clicks per day at the learning daily budget (`keyword-lookup-learning-bid`). */
@@ -302,6 +309,9 @@ module.exports = {
   MARKETING_AI_PLAN_PROVIDER_OBJECT_TYPES,
   MARKETING_AI_PLAN_BUILD_MAX_ATTEMPTS,
   MARKETING_AI_PLAN_BUILD_CLAIM_TTL_MS,
+  CAMPAIGN_STOP_WATCH_CLICK_THRESHOLD,
+  CAMPAIGN_STOP_WATCH_SPEND_MULTIPLIER,
+  CAMPAIGN_STOP_WATCH_COUNTED_CALL_SECONDS,
   LEARNING_CLICK_DIVISOR,
   LEARNING_CLICKS_PER_DAY,
 };

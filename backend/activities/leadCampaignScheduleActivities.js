@@ -12,6 +12,7 @@ const {
 const { updateSlot, getLeadCampaignSet } = require('../services/capabilities/leadCampaignSetService');
 const { LEAD_CAMPAIGN_SLOTS } = require('../constants/leadCampaign');
 const { isWithinGracePeriod } = require('../services/billing/subscriptionGate');
+const { runCampaignStopWatchDailyForAllBusinesses } = require('../services/capabilities/leadCampaignTrackingService');
 
 const logger = createLogger({ name: 'leadCampaignScheduleActivities' });
 const Subscription = mongoose.model('Subscription');
@@ -171,7 +172,17 @@ async function pollAdsDisapprovalsActivity() {
   return { notifiedCount: notified.length, notified };
 }
 
+/**
+ * Daily campaign stop-watch (`campaign-stop-watch`).
+ */
+async function campaignStopWatchDailyActivity() {
+  const result = await runCampaignStopWatchDailyForAllBusinesses();
+  logger.info({ runs: result.runs }, 'campaign stop watch daily activity finished');
+  return result;
+}
+
 module.exports = {
   gracePauseExpiredSubscriptionsActivity,
   pollAdsDisapprovalsActivity,
+  campaignStopWatchDailyActivity,
 };

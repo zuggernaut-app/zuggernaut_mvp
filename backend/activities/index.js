@@ -36,6 +36,14 @@ const {
   pollAdsDisapprovalsActivity,
 } = require('./leadCampaignScheduleActivities');
 
+const {
+  runCampaignStopWatchDailyForAllBusinesses,
+} = require('../services/capabilities/leadCampaignTrackingService');
+
+async function campaignStopWatchDailyActivity() {
+  return runCampaignStopWatchDailyForAllBusinesses();
+}
+
 /** Activity name → implementation (see `Worker.create` in `scripts/temporal-worker.js`). */
 module.exports = {
   loadSetupContextActivity,
@@ -65,4 +73,5 @@ module.exports = {
   fillFiveAnswersFromScrapeActivity,
   gracePauseExpiredSubscriptionsActivity,
   pollAdsDisapprovalsActivity,
+  campaignStopWatchDailyActivity,
 };
