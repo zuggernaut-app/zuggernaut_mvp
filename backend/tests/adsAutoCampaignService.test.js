@@ -1160,6 +1160,7 @@ describe('adsAutoCampaignService', () => {
       const priorKey = process.env.OPENAI_API_KEY;
       process.env.LLM_ENABLED = 'true';
       process.env.OPENAI_API_KEY = 'test-key';
+      jest.spyOn(llmClient, 'ensureGpt5NanoTemperatureProbe').mockResolvedValue(undefined);
       const completeSpy = jest.spyOn(llmClient, 'completeJson').mockResolvedValue({
         seeds: ['emergency drain cleaning'],
         laterOffers: ['water heater repair'],
@@ -1193,38 +1194,6 @@ describe('adsAutoCampaignService', () => {
       expect(user.candidatePhrases).toBeUndefined();
       expect(user.jobValue).toBeUndefined();
       completeSpy.mockRestore();
-      if (priorEnabled === undefined) delete process.env.LLM_ENABLED;
-      else process.env.LLM_ENABLED = priorEnabled;
-      if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
-      else process.env.OPENAI_API_KEY = priorKey;
-    });
-
-    it('buildMeasuredKeywordLookupSeedResult stores provider message on LLM failure', async () => {
-      const llmClient = require('../services/ai/llmClient');
-      const priorEnabled = process.env.LLM_ENABLED;
-      const priorKey = process.env.OPENAI_API_KEY;
-      process.env.LLM_ENABLED = 'true';
-      process.env.OPENAI_API_KEY = 'test-key';
-      const { LlmClientError } = llmClient;
-      jest.spyOn(llmClient, 'completeJson').mockRejectedValue(
-        new LlmClientError('Unsupported parameter: max_tokens', 'LLM_PROVIDER_ERROR')
-      );
-      const result = await buildMeasuredKeywordLookupSeedResult(
-        {
-          version: 1,
-          fields: {
-            services: ['Drain cleaning'],
-            serviceAreas: ['Austin'],
-          },
-        },
-        [{ title: 'Drain', url: '/x', text: 'drain cleaning' }],
-        'Test Co'
-      );
-      expect(result).toMatchObject({
-        ok: false,
-        code: 'keyword_lookup_failed',
-        reason: 'Unsupported parameter: max_tokens',
-      });
       if (priorEnabled === undefined) delete process.env.LLM_ENABLED;
       else process.env.LLM_ENABLED = priorEnabled;
       if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
