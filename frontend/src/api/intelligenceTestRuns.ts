@@ -17,6 +17,7 @@ export type IntelligenceTestFormInputs = {
   nextBuyerStep: string
   planLevel: IntelligenceTestPlanLevel
   jobValue: string
+  grossProfit: string
   weeklyCapacity: string
   phone?: string | null
   email?: string | null

@@ -78,6 +78,15 @@ export function buildIntelligenceTestStrategySummaries(
   } else {
     business.push(`Typical job value from the call: ${form.jobValue} (${currency}).`)
   }
+  if (form.grossProfit === 'not_sure' || form.grossProfit === '' || form.grossProfit == null) {
+    business.push(
+      'Gross profit after parts and labor was not confirmed; the plan assumes half the job value.',
+    )
+  } else {
+    business.push(
+      `Dollars kept after parts and labor from the call: ${form.grossProfit} (${currency}).`,
+    )
+  }
   if (form.weeklyCapacity === 'not_sure') {
     business.push('Weekly capacity was not confirmed on the call.')
   } else {
@@ -493,6 +502,8 @@ function StepResultBody({
       <dl>
         <dt>Order value unknown</dt>
         <dd>{renderScalar(r.orderValueUnknown)}</dd>
+        <dt>Gross profit not sure</dt>
+        <dd>{renderScalar(r.grossProfitNotSure)}</dd>
         <dt>Weekly capacity not sure</dt>
         <dd>{renderScalar(r.weeklyCapacityNotSure)}</dd>
       </dl>

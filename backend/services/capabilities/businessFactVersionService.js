@@ -1095,6 +1095,15 @@ function validateIntelligenceTestInput(body) {
   if (jobValueRaw !== 'not_sure' && jobValueRaw !== '' && !/^\d+$/.test(jobValueRaw)) {
     errors.push('jobValue');
   }
+  const grossProfitRaw =
+    body?.grossProfit === 'not_sure'
+      ? 'not_sure'
+      : body?.grossProfit === undefined || body?.grossProfit === null || String(body.grossProfit).trim() === ''
+        ? 'not_sure'
+        : pick('grossProfit');
+  if (grossProfitRaw !== 'not_sure' && !/^\d+$/.test(grossProfitRaw)) {
+    errors.push('grossProfit');
+  }
   const weeklyRaw = body?.weeklyCapacity === 'not_sure' ? 'not_sure' : pick('weeklyCapacity');
   if (weeklyRaw !== 'not_sure') {
     const n = Number(weeklyRaw);
@@ -1130,6 +1139,7 @@ function validateIntelligenceTestInput(body) {
       nextBuyerStep: pick('nextBuyerStep'),
       planLevel,
       jobValue: jobValueRaw,
+      grossProfit: grossProfitRaw,
       weeklyCapacity: weeklyRaw,
       phone: body?.phone ? normalizeIntelligenceTestPhone(body.phone, country) : null,
       email: body?.email ? String(body.email).trim() : null,
@@ -1443,9 +1453,15 @@ async function executeIntelligenceTestRun(runId) {
         } else {
           body.weeklyCapacity = Number(input.weeklyCapacity);
         }
+        if (input.grossProfit === 'not_sure') {
+          body.grossProfitNotSure = true;
+        } else {
+          body.grossProfitPerJob = input.grossProfit;
+        }
         await saveCallBusinessAnswers(businessId, body);
         await succeed(step._id, {
           orderValueUnknown: input.jobValue === 'not_sure' || input.jobValue === '',
+          grossProfitNotSure: input.grossProfit === 'not_sure',
           weeklyCapacityNotSure: input.weeklyCapacity === 'not_sure',
         });
         continue;

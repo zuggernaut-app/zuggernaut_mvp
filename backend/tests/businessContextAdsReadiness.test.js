@@ -348,11 +348,48 @@ describe('intelligence test input validation', () => {
       nextBuyerStep: 'quote',
       planLevel: 'starter',
       jobValue: 'not_sure',
+      grossProfit: '175',
       weeklyCapacity: '12',
     });
     expect(accepted.ok).toBe(true);
     if (!accepted.ok) return;
     expect(accepted.normalized.jobValue).toBe('not_sure');
+    expect(accepted.normalized.grossProfit).toBe('175');
+  });
+
+  it('defaults missing gross profit to not_sure and rejects invalid gross profit', () => {
+    const defaulted = validateIntelligenceTestInput({
+      businessName: 'Acme Plumbing',
+      website: 'https://acme.example',
+      country: 'US',
+      offer: 'Emergency plumbing',
+      buyer: 'Homeowners',
+      serviceArea: 'Austin, TX',
+      buyerContactMethod: 'Phone',
+      nextBuyerStep: 'quote',
+      planLevel: 'starter',
+      jobValue: '350',
+      weeklyCapacity: '12',
+    });
+    expect(defaulted.ok).toBe(true);
+    if (!defaulted.ok) return;
+    expect(defaulted.normalized.grossProfit).toBe('not_sure');
+
+    const bad = validateIntelligenceTestInput({
+      businessName: 'Acme Plumbing',
+      website: 'https://acme.example',
+      country: 'US',
+      offer: 'Emergency plumbing',
+      buyer: 'Homeowners',
+      serviceArea: 'Austin, TX',
+      buyerContactMethod: 'Phone',
+      nextBuyerStep: 'quote',
+      planLevel: 'starter',
+      jobValue: '350',
+      grossProfit: '1,500',
+      weeklyCapacity: '12',
+    });
+    expect(bad.ok).toBe(false);
   });
 
   it('accepts blank job value for missing order value flows', () => {
@@ -367,10 +404,12 @@ describe('intelligence test input validation', () => {
       nextBuyerStep: 'quote',
       planLevel: 'middle',
       jobValue: '',
+      grossProfit: '0',
       weeklyCapacity: '12',
     });
     expect(accepted.ok).toBe(true);
     if (!accepted.ok) return;
     expect(accepted.normalized.jobValue).toBe('');
+    expect(accepted.normalized.grossProfit).toBe('0');
   });
 });

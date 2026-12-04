@@ -40,8 +40,10 @@ const DEFAULT_INTELLIGENCE_TEST_FORM = {
   nextBuyerStep: 'call_back' as NextBuyerStep,
   planLevel: 'starter' as IntelligenceTestPlanLevel,
   jobValueNotSure: false,
+  grossProfitNotSure: false,
   weeklyCapacityNotSure: false,
   jobValue: '350',
+  grossProfit: '175',
   weeklyCapacity: 10,
   phone: '512-258-3008',
   businessHours: 'Open 24/7',
@@ -49,6 +51,9 @@ const DEFAULT_INTELLIGENCE_TEST_FORM = {
 
 export function AdminIntelligenceTestsPage(): ReactElement {
   const [jobValueNotSure, setJobValueNotSure] = useState(DEFAULT_INTELLIGENCE_TEST_FORM.jobValueNotSure)
+  const [grossProfitNotSure, setGrossProfitNotSure] = useState(
+    DEFAULT_INTELLIGENCE_TEST_FORM.grossProfitNotSure,
+  )
   const [weeklyNotSure, setWeeklyNotSure] = useState(DEFAULT_INTELLIGENCE_TEST_FORM.weeklyCapacityNotSure)
   const [submitting, setSubmitting] = useState(false)
   const [refusalCode, setRefusalCode] = useState<string | null>(null)
@@ -99,6 +104,16 @@ export function AdminIntelligenceTestsPage(): ReactElement {
       }
     }
 
+    const grossProfitRaw = String(fd.get('grossProfit') ?? '').trim()
+    if (!grossProfitNotSure) {
+      if (grossProfitRaw !== '' && !/^\d+$/.test(grossProfitRaw)) {
+        setValidationError(
+          'Gross profit must be digits only, or select Not sure (half the job value is assumed on the plan).',
+        )
+        return
+      }
+    }
+
     const weeklyRaw = weeklyNotSure ? 'not_sure' : String(fd.get('weeklyCapacity') ?? '').trim()
     if (!weeklyNotSure) {
       const n = Number(weeklyRaw)
@@ -119,6 +134,7 @@ export function AdminIntelligenceTestsPage(): ReactElement {
       nextBuyerStep: String(fd.get('nextBuyerStep') ?? '').trim(),
       planLevel: String(fd.get('planLevel') ?? '').trim().toLowerCase() as IntelligenceTestPlanLevel,
       jobValue: jobValueNotSure ? 'not_sure' : jobValueRaw,
+      grossProfit: grossProfitNotSure ? 'not_sure' : grossProfitRaw || 'not_sure',
       weeklyCapacity: weeklyRaw,
       phone: String(fd.get('phone') ?? '').trim() || undefined,
       email: String(fd.get('email') ?? '').trim() || undefined,
@@ -267,6 +283,31 @@ export function AdminIntelligenceTestsPage(): ReactElement {
                 onChange={(e) => setJobValueNotSure(e.target.checked)}
               />
               Not sure
+            </label>
+          </div>
+          <div className="field">
+            <label htmlFor="intel-gross-profit">
+              After parts and labor, how many dollars do you keep on a typical job? (account currency)
+            </label>
+            <input
+              id="intel-gross-profit"
+              name="grossProfit"
+              type="text"
+              inputMode="numeric"
+              disabled={grossProfitNotSure}
+              defaultValue={DEFAULT_INTELLIGENCE_TEST_FORM.grossProfit}
+            />
+            <label
+              htmlFor="intel-gross-profit-not-sure"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 400, cursor: 'pointer' }}
+            >
+              <input
+                id="intel-gross-profit-not-sure"
+                type="checkbox"
+                checked={grossProfitNotSure}
+                onChange={(e) => setGrossProfitNotSure(e.target.checked)}
+              />
+              Not sure (plan uses half the job value as an assumption)
             </label>
           </div>
           <div className="field">

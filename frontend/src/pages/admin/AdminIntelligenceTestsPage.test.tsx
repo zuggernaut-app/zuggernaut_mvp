@@ -88,6 +88,7 @@ const finishedDetail = {
       nextBuyerStep: 'quote',
       planLevel: 'starter' as const,
       jobValue: 'not_sure',
+      grossProfit: 'not_sure',
       weeklyCapacity: 'not_sure',
     },
     googleAdsConnectionId: null,
