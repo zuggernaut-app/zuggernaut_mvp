@@ -97,6 +97,12 @@ const marketingAiPlanSlotSchema = new mongoose.Schema(
     learningMinimumMicros: { type: Number },
     learningMinimumDisplayAmount: { type: String, trim: true },
     bidCapMicros: { type: Number },
+    maxCpcMicros: { type: Number },
+    campaignMode: { type: String, enum: ['learning', 'measured'], trim: true },
+    assumedGrossMargin: { type: Number },
+    estimatedGrossProfit: { type: Number },
+    targetCostPerJob: { type: Number },
+    clicksPerDay: { type: Number },
   },
   { _id: false }
 );

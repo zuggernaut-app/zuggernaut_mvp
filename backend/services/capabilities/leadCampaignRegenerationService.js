@@ -976,6 +976,26 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
         );
   const clicksPerBookedJob = parsePlainNumberOrderValue(fields.clicksPerBookedJob);
   const weeklyCapacityPlain = parsePlainNumberOrderValue(fields.weeklyCapacity);
+  const explicitGrossProfitPerJob = parsePlainNumberOrderValue(fields.grossProfitPerJob);
+  const estimatedGrossProfit =
+    explicitGrossProfitPerJob !== null
+      ? explicitGrossProfitPerJob
+      : orderValueCap !== null
+        ? orderValueCap * 0.5
+        : null;
+  const assumedGrossMargin = orderValueCap !== null ? 0.5 : null;
+  const targetCostPerJob = orderValueCap !== null ? orderValueCap * 0.2 : null;
+  let campaignMode = null;
+  let planMaxCpcMicros = null;
+  if (orderValueCap !== null && targetCostPerJob !== null && keptRows.length >= 3) {
+    if (clicksPerBookedJob !== null) {
+      campaignMode = 'measured';
+      planMaxCpcMicros = Math.round((targetCostPerJob / clicksPerBookedJob) * MICROS_PER_UNIT);
+    } else {
+      campaignMode = 'learning';
+      planMaxCpcMicros = accountCtx.floorMicros;
+    }
+  }
   let cityCapacityNote = null;
   if (
     fields.weeklyCapacityStatus === 'known' &&
@@ -988,8 +1008,7 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
   if (keptRows.length > 0) {
     keywords = keptRows.map((row) => ({
       text: row.text,
-      maxCpcMicros: row.maxCpcMicros,
-      ...(row.high_bid_above_job_share ? { high_bid_above_job_share: true } : {}),
+      ...(planMaxCpcMicros !== null ? { maxCpcMicros: planMaxCpcMicros } : {}),
       source: lookupSourceRef(lookupKey, `kept:${row.text}`),
     }));
     if (keptRows.length < 3) {
@@ -1118,38 +1137,48 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
       ((weeklyCapacityPlain * clicksPerBookedJob * median) / 7) * MICROS_PER_UNIT
     );
   }
-  const budget = recommendationAndLearningFromMedian(
-    median,
-    accountCtx.accountCurrencyCode,
-    accountCtx.floorMicros,
-    accountCtx.combinedCeilingMicros,
-    orderValueCap,
-    capacityDailyCapMicros
-  );
-  if (keptRows.some((row) => row.high_bid_above_job_share)) {
-    flags.push('high_bid_above_job_share');
+
+  /** @type {{ recommendationMicros: number | null, learningMinimumMicros: number | null, flags: string[] }} */
+  let budget = { recommendationMicros: null, learningMinimumMicros: null, flags: [] };
+  let bidCapMicros = null;
+  let clicksPerDay = null;
+
+  if (campaignMode === 'learning' && planMaxCpcMicros !== null) {
+    budget = {
+      recommendationMicros: accountCtx.combinedCeilingMicros,
+      learningMinimumMicros: accountCtx.floorMicros,
+      flags: [],
+    };
+    bidCapMicros = planMaxCpcMicros;
+    clicksPerDay = budget.recommendationMicros / planMaxCpcMicros;
+  } else if (campaignMode === 'measured' && planMaxCpcMicros !== null && orderValueCap !== null) {
+    let recommendationMicros = planMaxCpcMicros * 10;
+    const orderDailyCapMicros = Math.round((orderValueCap / 30) * MICROS_PER_UNIT);
+    if (recommendationMicros > orderDailyCapMicros) {
+      recommendationMicros = orderDailyCapMicros;
+    }
+    if (
+      Number.isFinite(capacityDailyCapMicros) &&
+      capacityDailyCapMicros !== null &&
+      recommendationMicros > capacityDailyCapMicros
+    ) {
+      recommendationMicros = capacityDailyCapMicros;
+    }
+    let measuredFlags = [];
+    if (recommendationMicros > accountCtx.combinedCeilingMicros) {
+      recommendationMicros = accountCtx.combinedCeilingMicros;
+      measuredFlags = ['recommendation_capped_at_ceiling'];
+    }
+    budget = {
+      recommendationMicros,
+      learningMinimumMicros: accountCtx.floorMicros,
+      flags: measuredFlags,
+    };
+    bidCapMicros = planMaxCpcMicros;
+    clicksPerDay = recommendationMicros / planMaxCpcMicros;
   }
+
   flags.push(...budget.flags);
-  if (
-    (!Number.isFinite(median) || median <= 0) &&
-    !blockers.some((b) => b.code === 'insufficient_measured_keywords')
-  ) {
-    blockers.push({
-      code: 'insufficient_measured_keywords',
-      owner: 'operator',
-      message: 'Budget median is missing from measured keywords.',
-    });
-  }
-  if (
-    Number.isFinite(budget.learningMinimumMicros) &&
-    budget.learningMinimumMicros > accountCtx.combinedCeilingMicros
-  ) {
-    blockers.push({
-      code: 'budget_below_ceiling',
-      owner: 'operator',
-      message: 'Learning minimum exceeds combined ceiling.',
-    });
-  }
 
   const recommendedSlot = {
     slot: 'recommended',
@@ -1175,7 +1204,13 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
       budget.learningMinimumMicros,
       accountCtx.accountCurrencyCode,
     ),
-    bidCapMicros: Number.isFinite(median) ? Math.round(median * MICROS_PER_UNIT) : null,
+    bidCapMicros,
+    maxCpcMicros: planMaxCpcMicros,
+    campaignMode,
+    assumedGrossMargin,
+    estimatedGrossProfit,
+    targetCostPerJob,
+    clicksPerDay,
     keptMonthlySearches: keptMonthlySearches > 0 ? keptMonthlySearches : null,
     weeklyCapacity: weeklyCapacityPlain,
     cityCapacityNote,
@@ -1185,16 +1220,11 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
   let alternative = null;
   const secondOffer = offers.find((offer) => offer !== selectedOffer);
   if (secondOffer && blockers.length === 0) {
-    const altLearning = recommendationAndLearningFromMedian(
-      lookup?.serviceMedians?.[secondOffer] ?? median,
-      accountCtx.accountCurrencyCode,
-      accountCtx.floorMicros,
-      accountCtx.combinedCeilingMicros - accountCtx.floorMicros,
-      Number.isFinite(orderValueCap) ? orderValueCap : null,
-    );
+    const altLearningMinimum =
+      campaignMode === 'learning' ? accountCtx.floorMicros : budget.learningMinimumMicros;
     if (
-      Number.isFinite(altLearning.learningMinimumMicros) &&
-      altLearning.learningMinimumMicros + budget.learningMinimumMicros > accountCtx.combinedCeilingMicros
+      Number.isFinite(altLearningMinimum) &&
+      altLearningMinimum + (budget.learningMinimumMicros ?? 0) > accountCtx.combinedCeilingMicros
     ) {
       flags.push('alternative_budget_exceeds_ceiling');
     } else {

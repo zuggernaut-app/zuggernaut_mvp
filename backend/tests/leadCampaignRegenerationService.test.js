@@ -705,4 +705,287 @@ describe('immutable marketing AI plan', () => {
     );
     expect(result.plan?.recommended?.clicksPerBookedJob ?? null).toBeNull();
   });
+
+  it('builds a learning plan at floor bid and ceiling recommendation for a $350 job', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const IntegrationConnection = mongoose.model('IntegrationConnection');
+    const { KEYWORD_LOOKUP_COMPLETION_VERSION } = require('../constants/leadCampaign');
+    const user = await User.create({ email: `learning-${Date.now()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      websiteUrl: 'https://learning-bid.example',
+      services: ['Drain cleaning'],
+      serviceAreas: ['Austin'],
+      orderValueHint: '350',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Drain cleaning'],
+            serviceAreas: ['Austin'],
+            orderValueHint: '350',
+            websiteUrl: 'https://learning-bid.example',
+            businessCountry: 'US',
+            whoBuysToday: 'Owners',
+            howBuyersContact: 'Phone',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+            businessHours: '9-5',
+          },
+        },
+      ],
+      keywordLookupCompletions: [
+        {
+          ok: true,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: 'geoTargetConstants/2001',
+          languageResourceName: 'languageConstants/1000',
+          place: 'Austin',
+          kept: [
+            {
+              text: 'emergency drain cleaning',
+              monthlySearches: 40,
+              lowTopOfPageBid: 530,
+              highTopOfPageBid: 600,
+            },
+            { text: 'drain cleaning', monthlySearches: 60, lowTopOfPageBid: 15, highTopOfPageBid: 30 },
+            { text: 'drain cleaning near me', monthlySearches: 30, lowTopOfPageBid: 20, highTopOfPageBid: 40 },
+          ],
+          negatives: [],
+          phrases: [],
+          serviceMedians: { 'Drain cleaning': 40 },
+          budgetMedian: 40,
+          keptCount: 3,
+          keptMonthlySearches: 130,
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [
+              {
+                url: 'https://learning-bid.example/',
+                title: 'Drain cleaning Austin',
+                text: 'Emergency drain cleaning services'.repeat(20),
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await IntegrationConnection.create({
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      connectionHealth: 'connected',
+      providerIdentifiers: { customerId: '1234567890', loginCustomerId: '9999999999' },
+    });
+
+    const result = await generateImmutableMarketingAiPlan(bc.businessId);
+    expect(result.ok).toBe(true);
+    expect(result.plan?.status).toBe('ready');
+    const rec = result.plan?.recommended;
+    expect(rec?.campaignMode).toBe('learning');
+    expect(rec?.maxCpcMicros).toBe(5_000_000);
+    expect(rec?.bidCapMicros).toBe(5_000_000);
+    expect(rec?.createdBudgetMicros).toBe(5_000_000);
+    expect(rec?.recommendationMicros).toBe(10_000_000);
+    expect(rec?.estimatedGrossProfit).toBe(175);
+    expect(rec?.targetCostPerJob).toBe(70);
+    expect(rec?.clicksPerDay).toBe(2);
+    expect(rec?.keywords?.every((row) => row.maxCpcMicros === 5_000_000)).toBe(true);
+    expect(result.plan?.blockers ?? []).toHaveLength(0);
+    expect(result.plan?.flags ?? []).not.toContain('budget_below_ceiling');
+  });
+
+  async function planWithMeasuredClicks(clicksPerBookedJob) {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const IntegrationConnection = mongoose.model('IntegrationConnection');
+    const { KEYWORD_LOOKUP_COMPLETION_VERSION } = require('../constants/leadCampaign');
+    const user = await User.create({ email: `measured-${clicksPerBookedJob}-${Date.now()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      websiteUrl: 'https://measured-bid.example',
+      services: ['Drain cleaning'],
+      serviceAreas: ['Austin'],
+      orderValueHint: '350',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Drain cleaning'],
+            serviceAreas: ['Austin'],
+            orderValueHint: '350',
+            clicksPerBookedJob,
+            websiteUrl: 'https://measured-bid.example',
+            businessCountry: 'US',
+            whoBuysToday: 'Owners',
+            howBuyersContact: 'Phone',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+            businessHours: '9-5',
+          },
+        },
+      ],
+      keywordLookupCompletions: [
+        {
+          ok: true,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: 'geoTargetConstants/2001',
+          languageResourceName: 'languageConstants/1000',
+          place: 'Austin',
+          kept: [
+            { text: 'drain cleaning', monthlySearches: 60, highTopOfPageBid: 30 },
+            { text: 'drain cleaning near me', monthlySearches: 30, highTopOfPageBid: 40 },
+            { text: 'emergency drain cleaning', monthlySearches: 40, highTopOfPageBid: 50 },
+          ],
+          negatives: [],
+          phrases: [],
+          serviceMedians: { 'Drain cleaning': 40 },
+          budgetMedian: 40,
+          keptCount: 3,
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [
+              {
+                url: 'https://measured-bid.example/',
+                title: 'Drain cleaning',
+                text: 'Drain cleaning'.repeat(20),
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await IntegrationConnection.create({
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      connectionHealth: 'connected',
+      providerIdentifiers: { customerId: '1234567890', loginCustomerId: '9999999999' },
+    });
+    return generateImmutableMarketingAiPlan(bc.businessId);
+  }
+
+  it('measured plan with 7 clicks per job bids $10 and shows 1 click per day', async () => {
+    const result = await planWithMeasuredClicks(7);
+    expect(result.plan?.status).toBe('ready');
+    const rec = result.plan?.recommended;
+    expect(rec?.campaignMode).toBe('measured');
+    expect(rec?.maxCpcMicros).toBe(10_000_000);
+    expect(rec?.bidCapMicros).toBe(10_000_000);
+    expect(rec?.recommendationMicros).toBe(10_000_000);
+    expect(rec?.clicksPerDay).toBe(1);
+    expect((result.plan?.blockers ?? []).some((b) => b.code === 'budget_below_ceiling')).toBe(false);
+  });
+
+  it('measured plan with 5 clicks per job bids $14 and stays ready without budget_below_ceiling', async () => {
+    const result = await planWithMeasuredClicks(5);
+    expect(result.plan?.status).toBe('ready');
+    const rec = result.plan?.recommended;
+    expect(rec?.maxCpcMicros).toBe(14_000_000);
+    expect(rec?.clicksPerDay).toBeCloseTo(10_000_000 / 14_000_000, 5);
+    expect((result.plan?.blockers ?? []).some((b) => b.code === 'budget_below_ceiling')).toBe(false);
+  });
+
+  it('refuses with order_value_missing when order value is not a plain number', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const IntegrationConnection = mongoose.model('IntegrationConnection');
+    const { KEYWORD_LOOKUP_COMPLETION_VERSION } = require('../constants/leadCampaign');
+    const user = await User.create({ email: `order-missing-${Date.now()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      websiteUrl: 'https://order-missing.example',
+      services: ['Drain cleaning'],
+      serviceAreas: ['Austin'],
+      orderValueHint: '1,500',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Drain cleaning'],
+            serviceAreas: ['Austin'],
+            orderValueHint: '1,500',
+            websiteUrl: 'https://order-missing.example',
+            businessCountry: 'US',
+            whoBuysToday: 'Owners',
+            howBuyersContact: 'Phone',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+          },
+        },
+      ],
+      keywordLookupCompletions: [
+        {
+          ok: true,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: 'geoTargetConstants/2001',
+          languageResourceName: 'languageConstants/1000',
+          place: 'Austin',
+          kept: [
+            { text: 'drain cleaning', monthlySearches: 60 },
+            { text: 'drain cleaning near me', monthlySearches: 30 },
+            { text: 'emergency drain cleaning', monthlySearches: 40 },
+          ],
+          keptCount: 3,
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [{ url: 'https://order-missing.example/', text: 'Drain cleaning'.repeat(20) }],
+          },
+        ],
+      },
+    });
+    await IntegrationConnection.create({
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      connectionHealth: 'connected',
+      providerIdentifiers: { customerId: '1234567890', loginCustomerId: '9999999999' },
+    });
+    const result = await generateImmutableMarketingAiPlan(bc.businessId);
+    expect(result.plan?.status).toBe('refused');
+    expect(result.plan?.blockers?.some((b) => b.code === 'order_value_missing')).toBe(true);
+  });
 });

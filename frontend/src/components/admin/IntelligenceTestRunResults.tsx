@@ -609,6 +609,20 @@ function StepResultBody({
                     ? '—'
                     : formatMicros(recommended.learningMinimumMicros, currency)}
                 </dd>
+                <dt>Campaign mode</dt>
+                <dd>{renderScalar(recommended.campaignMode)}</dd>
+                <dt>Assumed gross margin</dt>
+                <dd>{renderScalar(recommended.assumedGrossMargin)}</dd>
+                <dt>Estimated gross profit</dt>
+                <dd>{renderScalar(recommended.estimatedGrossProfit)}</dd>
+                <dt>Target cost per job</dt>
+                <dd>{renderScalar(recommended.targetCostPerJob)}</dd>
+                <dt>Max CPC (micros)</dt>
+                <dd>{renderScalar(recommended.maxCpcMicros)}</dd>
+                <dt>Bid cap (micros)</dt>
+                <dd>{renderScalar(recommended.bidCapMicros)}</dd>
+                <dt>Clicks per day</dt>
+                <dd>{renderScalar(recommended.clicksPerDay)}</dd>
               </>
             ) : null}
           </>

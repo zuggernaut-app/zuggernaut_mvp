@@ -806,7 +806,12 @@ function isNonReusableKeywordLookupCompletion(entry) {
     return true;
   }
   const version = String(entry.lookupVersion ?? '');
-  if (version === 'measured-v1' || version === 'measured-v2' || version === '') {
+  if (
+    version === 'measured-v1' ||
+    version === 'measured-v2' ||
+    version === 'measured-v3' ||
+    version === ''
+  ) {
     return true;
   }
   const phrases = Array.isArray(entry.phrases) ? entry.phrases : [];
@@ -1035,32 +1040,15 @@ function buildKeywordLookupPayloadFromIdeas(googleIdeas, offer, sentSeeds, order
       continue;
     }
 
-    if (
-      orderValuePlain !== null &&
-      lowTopOfPageBidMicros / MICROS_PER_UNIT > orderValuePlain * 0.2
-    ) {
-      flagged.push({
-        text,
-        reason: 'low_bid_over_order_value_fraction',
-        lowTopOfPageBid,
-        orderValuePlain,
-      });
-      continue;
-    }
-
-    const highBidAboveJobShare =
-      orderValuePlain !== null &&
-      highTopOfPageBidMicros / MICROS_PER_UNIT > orderValuePlain * 0.2;
-
     kept.push({
       text,
-      maxCpcMicros: lowTopOfPageBidMicros,
       monthlySearches,
       averageCpc,
       lowTopOfPageBid,
       highTopOfPageBid,
+      lowTopOfPageBidMicros,
+      highTopOfPageBidMicros,
       competition: phraseRow.competition,
-      ...(highBidAboveJobShare ? { high_bid_above_job_share: true } : {}),
     });
   }
 

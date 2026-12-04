@@ -852,7 +852,7 @@ describe('adsAutoCampaignService', () => {
       expect(built.kept.map((row) => row.text)).not.toContain('water heater repair parts');
     });
 
-    it('buildKeywordLookupPayloadFromIdeas drops high bid without low bid and flags order value', () => {
+    it('buildKeywordLookupPayloadFromIdeas drops high bid without low bid and keeps low bid above order share', () => {
       const built = buildKeywordLookupPayloadFromIdeas(
         [
           {
@@ -878,8 +878,10 @@ describe('adsAutoCampaignService', () => {
       );
 
       expect(built.kept.map((row) => row.text)).not.toContain('plumbing repair service');
-      expect(built.flagged.some((row) => row.text === 'expensive plumbing repair')).toBe(true);
-      expect(built.kept).toHaveLength(0);
+      expect(built.kept.map((row) => row.text)).toContain('expensive plumbing repair');
+      expect(built.flagged).toHaveLength(0);
+      const kept = built.kept.find((row) => row.text === 'expensive plumbing repair');
+      expect(kept?.maxCpcMicros).toBeUndefined();
     });
 
     it('buildKeywordLookupPayloadFromIdeas returns ok false when Google returns no idea texts', () => {
@@ -1092,27 +1094,75 @@ describe('adsAutoCampaignService', () => {
       expect(gated.rejectedSeeds.some((row) => row.reason === 'word_count')).toBe(true);
     });
 
-    it('buildKeywordLookupPayloadFromIdeas keeps high bid above job share when low bid is within 20%', () => {
+    it('buildKeywordLookupPayloadFromIdeas keeps phrase when low top-of-page bid exceeds 20% of job value', () => {
       const built = buildKeywordLookupPayloadFromIdeas(
         [
           {
-            text: 'emergency plumbing service',
+            text: 'emergency drain cleaning',
             keywordIdeaMetrics: {
               avgMonthlySearches: 40,
-              lowTopOfPageBidMicros: 1_000_000,
+              lowTopOfPageBidMicros: 530_000_000,
+              highTopOfPageBidMicros: 600_000_000,
+              competition: 'HIGH',
+            },
+          },
+          {
+            text: 'drain cleaning near me',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 30,
+              lowTopOfPageBidMicros: 2_000_000,
+              highTopOfPageBidMicros: 4_000_000,
+            },
+          },
+          {
+            text: 'emergency drain service',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 25,
+              lowTopOfPageBidMicros: 1_500_000,
               highTopOfPageBidMicros: 3_000_000,
             },
           },
+          {
+            text: 'drain maintenance',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 20,
+            },
+          },
         ],
-        'plumbing repair',
-        ['emergency plumbing service'],
-        10,
+        'drain cleaning',
+        ['emergency drain cleaning'],
+        350,
         'USD'
       );
-      const kept = built.kept.find((row) => row.text === 'emergency plumbing service');
-      expect(kept).toBeTruthy();
-      expect(kept.high_bid_above_job_share).toBe(true);
-      expect(kept.maxCpcMicros).toBe(1_000_000);
+      expect(built.kept.map((row) => row.text)).toContain('emergency drain cleaning');
+      expect(built.kept.map((row) => row.text)).not.toContain('drain maintenance');
+      expect(built.kept.length).toBeGreaterThanOrEqual(3);
+      for (const row of built.kept) {
+        expect(row.maxCpcMicros).toBeUndefined();
+      }
+    });
+
+    it('findStoredKeywordLookupCompletion ignores measured-v3 cache', () => {
+      const stale = {
+        ok: true,
+        lookupVersion: 'measured-v3',
+        factVersion: 3,
+        accountCustomerId: '123',
+        accountCurrencyCode: 'USD',
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+        phrases: [{ text: 'a' }, { text: 'b' }, { text: 'c' }],
+        kept: [{ text: 'a' }, { text: 'b' }, { text: 'c' }],
+      };
+      const match = findStoredKeywordLookupCompletion([stale], {
+        factVersion: 3,
+        accountCustomerId: '123',
+        accountCurrencyCode: 'USD',
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+        lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+      });
+      expect(match).toBeNull();
     });
 
     it('gate rejects adversarial page text and accepts emergency drain cleaning', () => {

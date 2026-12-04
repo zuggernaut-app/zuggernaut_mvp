@@ -72,6 +72,13 @@ const readyPlanDetail: IntelligenceTestRunDetail = {
           recommendationMicros: 5_000_000,
           createdBudgetMicros: 5_000_000,
           learningMinimumMicros: null,
+          campaignMode: 'learning',
+          assumedGrossMargin: 0.5,
+          estimatedGrossProfit: 175,
+          targetCostPerJob: 70,
+          maxCpcMicros: 5_000_000,
+          bidCapMicros: 5_000_000,
+          clicksPerDay: 2,
         },
         alternative: null,
       },
@@ -153,6 +160,14 @@ describe('IntelligenceTestRunResults', () => {
     expect(screen.getByText('Later offers')).toBeInTheDocument()
     expect(screen.getByText(/nail salon booking/)).toBeInTheDocument()
     expect(screen.getByText(/solo \(word_count\)/)).toBeInTheDocument()
+  })
+
+  it('renders learning plan bid fields on generate_immutable_plan', () => {
+    render(<IntelligenceTestRunResults detail={readyPlanDetail} />)
+    expect(screen.getByText('Campaign mode')).toBeInTheDocument()
+    expect(screen.getByText('learning')).toBeInTheDocument()
+    expect(screen.getByText('Target cost per job')).toBeInTheDocument()
+    expect(screen.getByText('Clicks per day')).toBeInTheDocument()
   })
 
   it('hides readable strategy sections while the run is still running', () => {

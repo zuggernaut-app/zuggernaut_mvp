@@ -125,7 +125,7 @@ const MARKETING_AI_PLAN_SEND_BACK_ITEM_FIELDS = Object.freeze({
 const KEYWORD_LOOKUP_REFUSAL_CODES = Object.freeze(['no_place', 'no_language', 'no_ads_account']);
 
 /** Stored keyword lookup completions without this version are not reused. */
-const KEYWORD_LOOKUP_COMPLETION_VERSION = 'measured-v3';
+const KEYWORD_LOOKUP_COMPLETION_VERSION = 'measured-v4';
 
 /** Strategy blockers from `product_strategy/product/ai-intelligence-layer.md`. */
 const MARKETING_AI_PLAN_BLOCKERS = Object.freeze([
