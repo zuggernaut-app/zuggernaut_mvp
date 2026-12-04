@@ -71,6 +71,8 @@ const sourcedCopyLineSchema = new mongoose.Schema(
   {
     text: { type: String, required: true, trim: true },
     source: { type: mongoose.Schema.Types.Mixed, required: true },
+    maxCpcMicros: { type: Number },
+    high_bid_above_job_share: { type: Boolean },
   },
   { _id: false }
 );

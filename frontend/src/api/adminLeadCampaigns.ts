@@ -13,6 +13,88 @@ export type AdminLeadCampaignSlot = {
   reservedAt?: string
 }
 
+export type MarketingAiPlanReviewPlan = {
+  planId: string
+  status?: string
+  factVersion?: number
+  accountCurrencyCode?: string | null
+  flags?: string[]
+  blockers?: Array<{ code: string; owner?: string; message?: string }>
+  sendBackReason?: string | null
+  recommended?: Record<string, unknown> | null
+  alternative?: Record<string, unknown> | null
+  strategyTrace?: {
+    candidates?: {
+      recommended?: {
+        headlines?: Array<{ itemId: string; text: string; field: string }>
+        descriptions?: Array<{ itemId: string; text: string; field: string }>
+        keywords?: Array<{ itemId: string; text: string; field: string }>
+        proofLine?: Array<{ itemId: string; text: string; field: string }>
+      }
+    }
+  } | null
+  readBackBySlot?: Record<string, unknown> | null
+  staleReasons?: string[]
+  pageCheckedAt?: string | null
+}
+
+export type MarketingAiPlanReviewResponse = {
+  plan: MarketingAiPlanReviewPlan | null
+  stale?: boolean
+  notCurrent?: boolean
+  operatorOutcomes?: Record<
+    string,
+    { planId: string; reason: string; code: string; recordedAt: string }
+  >
+  readySendBackReasons: string[]
+  internalReviewSendBackReasons: string[]
+}
+
+export type MarketingAiPlanBuildSlot = {
+  slot?: string
+  status?: string
+  attemptCount?: number
+  campaignResourceName?: string
+  budgetResourceName?: string
+  readBack?: { ok?: boolean; mismatches?: Record<string, unknown> }
+  active?: boolean
+  lastError?: string
+}
+
+export type MarketingAiPlanBuildRecord = {
+  planId: string
+  status?: string
+  attemptCount?: number
+  escalatedAt?: string
+  refusalCode?: string
+  refusalMessage?: string
+  slots?: Record<string, MarketingAiPlanBuildSlot>
+  startGate?: {
+    planId?: string
+    slots?: Array<{
+      slot: string
+      campaignResourceName: string
+      budgetResourceName: string
+      createdBudgetMicros: number
+      recommendationMicros?: number
+      learningMinimumMicros?: number
+      planCeilingMicros?: number
+    }>
+    recordedAt?: string
+  } | null
+  lastOutcome?: string
+  updatedAt?: string
+}
+
+export type MarketingAiPlanBuildResponse = {
+  build: MarketingAiPlanBuildRecord | null
+}
+
+export type MarketingAiPlanStartGateResponse = {
+  startGate: MarketingAiPlanBuildRecord['startGate']
+  planId?: string
+}
+
 export type AdminLeadCampaignWorkspaceResponse = {
   leadCampaignSet: {
     recommended?: AdminLeadCampaignSlot | null
@@ -58,6 +140,63 @@ export async function adminGetLeadCampaignWorkspace(
 ): Promise<AdminLeadCampaignWorkspaceResponse> {
   return apiRequest(`/api/v1/admin/businesses/${businessId}/lead-campaigns`, {
     method: 'GET',
+  })
+}
+
+export async function adminGetMarketingAiPlanReview(
+  businessId: string,
+): Promise<MarketingAiPlanReviewResponse> {
+  return apiRequest(`/api/v1/admin/businesses/${businessId}/marketing-ai-plan/review`, {
+    method: 'GET',
+  })
+}
+
+export async function adminAcceptMarketingAiPlan(
+  businessId: string,
+  planId: string,
+): Promise<{ outcome: string; plan?: MarketingAiPlanReviewPlan | null; idempotent?: boolean }> {
+  return apiRequest(`/api/v1/admin/businesses/${businessId}/marketing-ai-plan/${planId}/accept`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export async function adminGetMarketingAiPlanBuild(
+  businessId: string,
+  planId: string,
+): Promise<MarketingAiPlanBuildResponse> {
+  return apiRequest(`/api/v1/admin/businesses/${businessId}/marketing-ai-plan/${planId}/build`, {
+    method: 'GET',
+  })
+}
+
+export async function adminRetryMarketingAiPlanBuild(
+  businessId: string,
+  planId: string,
+): Promise<{ outcome: string }> {
+  return apiRequest(`/api/v1/admin/businesses/${businessId}/marketing-ai-plan/${planId}/build/retry`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export async function adminGetMarketingAiPlanStartGate(
+  businessId: string,
+): Promise<MarketingAiPlanStartGateResponse> {
+  return apiRequest(`/api/v1/admin/businesses/${businessId}/marketing-ai-plan/start-gate`, {
+    method: 'GET',
+  })
+}
+
+export async function adminSendBackMarketingAiPlan(
+  businessId: string,
+  planId: string,
+  reason: string,
+  removeItemIds?: string[],
+): Promise<{ outcome: string; plan?: MarketingAiPlanReviewPlan | null; idempotent?: boolean }> {
+  return apiRequest(`/api/v1/admin/businesses/${businessId}/marketing-ai-plan/${planId}/send-back`, {
+    method: 'POST',
+    body: JSON.stringify({ reason, removeItemIds: removeItemIds ?? [] }),
   })
 }
 

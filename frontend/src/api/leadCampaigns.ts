@@ -21,6 +21,78 @@ export type LeadCampaignSlotState = {
   } | null
 }
 
+export type MarketingAiPlanSummary = {
+  _id?: string
+  status?: string
+  factVersion?: number
+  accountCurrencyCode?: string
+  flags?: string[]
+  blockers?: Array<{ code: string; owner?: string; message?: string }>
+  staleReasons?: string[]
+}
+
+export type MarketingAiPlanStartGateSlot = {
+  slot: LeadCampaignSlotName
+  campaignResourceName: string
+  budgetResourceName: string
+  recommendationMicros?: number
+  recommendationDisplayAmount?: string | null
+  displayedRecommendationMicros?: number
+  cappedByPlanCeiling?: boolean
+  learningMinimumMicros?: number | null
+  learningMinimumDisplayAmount?: string | null
+  floorMicros: number
+  createdBudgetMicros?: number
+}
+
+export type MarketingAiPlanStartGate = {
+  planId: string
+  accountCurrencyCode: string
+  combinedCeilingMicros?: number
+  floorMicros?: number
+  slots: MarketingAiPlanStartGateSlot[]
+}
+
+export type StartGateSlotEvaluation = {
+  slot: LeadCampaignSlotName
+  proposedBudgetMicros: number | null
+  allowed: boolean
+  reasons: string[]
+  displayedRecommendationMicros?: number
+  learningMinimumMicros?: number | null
+  floorMicros?: number
+}
+
+export type StartGateCombinedEvaluation = {
+  allowed: boolean
+  reasons: string[]
+  proposedCombinedMicros: number
+  combinedCeilingMicros?: number
+}
+
+export type StartGateEvaluateHandoff = {
+  planId: string
+  accountCurrencyCode: string
+  slots: Array<{
+    slot: LeadCampaignSlotName
+    campaignResourceName: string
+    budgetResourceName: string
+  }>
+  proposedBudgetMicrosBySlot: Partial<Record<LeadCampaignSlotName, number>>
+  slotResults: Record<string, StartGateSlotEvaluation>
+  combined: StartGateCombinedEvaluation
+  startAllowed: boolean
+}
+
+export type StartGateEvaluateResponse = {
+  startAllowed: boolean
+  accountCurrencyCode: string
+  slotResults: Record<string, StartGateSlotEvaluation>
+  combined: StartGateCombinedEvaluation
+  handoff: StartGateEvaluateHandoff
+  startGate: MarketingAiPlanStartGate
+}
+
 export type LeadCampaignDashboardResponse = {
   businessId: string
   currency?: string
@@ -30,6 +102,21 @@ export type LeadCampaignDashboardResponse = {
   recommendedBudgetMicros?: number | null
   subscriptionActive?: boolean
   gbpSkippedAt?: string | null
+  marketingAiPlan?: MarketingAiPlanSummary | null
+  marketingPlanCustomerBlocked?: {
+    owner: 'customer' | 'operator'
+    customerMessage: 'waiting_on_you' | 'working_on_it'
+    title: string
+  } | null
+  marketingAiPlanBuild?: {
+    planId: string
+    status?: string
+    slots?: Record<string, { status?: string; campaignResourceName?: string; active?: boolean }>
+    startGate?: unknown
+  } | null
+  marketingAiPlanStartGate?: MarketingAiPlanStartGate | null
+  marketingAiPlanStartGateAvailable?: boolean
+  stale?: boolean
   slots: {
     recommended: LeadCampaignSlotState | null
     alternative: LeadCampaignSlotState | null
@@ -43,6 +130,20 @@ export function getLeadCampaignDashboard(
   return apiRequest<LeadCampaignDashboardResponse>(
     `/integrations/google_ads/lead-campaigns?${params.toString()}`,
     { method: 'GET' },
+  )
+}
+
+export function evaluateLeadCampaignStartGate(
+  businessId: string,
+  planId: string,
+  proposedBudgetMicrosBySlot: Partial<Record<LeadCampaignSlotName, number>>,
+): Promise<StartGateEvaluateResponse> {
+  return apiRequest<StartGateEvaluateResponse>(
+    '/integrations/google_ads/lead-campaigns/start-gate/evaluate',
+    {
+      method: 'POST',
+      body: { businessId, planId, proposedBudgetMicrosBySlot },
+    },
   )
 }
 

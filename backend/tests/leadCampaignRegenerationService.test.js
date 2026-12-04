@@ -1,7 +1,16 @@
 'use strict';
 
 const mongoose = require('mongoose');
-const { regenerateCampaignSlotAd } = require('../services/capabilities/leadCampaignRegenerationService');
+const {
+  regenerateCampaignSlotAd,
+  generateImmutableMarketingAiPlan,
+  validateSendBackRewriteScope,
+  ensureMarketingAiPlanFreshForRead,
+  acceptMarketingAiPlanReview,
+  sendBackMarketingAiPlanReview,
+  buildMarketingAiPlanCandidateCatalog,
+} = require('../services/capabilities/leadCampaignRegenerationService');
+const { persistKeywordLookupRefusal } = require('../services/capabilities/adsAutoCampaignService');
 const { reserveSlot } = require('../services/capabilities/leadCampaignSetService');
 const { sendBackCampaignSlot } = require('../services/capabilities/leadCampaignOperatorService');
 
@@ -93,5 +102,607 @@ describe('leadCampaignRegenerationService', () => {
       'metadata.regenerationNumber': 1,
     });
     expect(adCount).toBe(1);
+  });
+});
+
+describe('immutable marketing AI plan', () => {
+  const MarketingAiPlan = mongoose.model('MarketingAiPlan');
+
+  it('persists no plan for keyword_lookup_failed attempts', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `lookup-fail-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({ userId: user._id, businessName: 'No Plan LLC' });
+    const result = await generateImmutableMarketingAiPlan(bc.businessId, { keywordLookupFailed: true });
+    expect(result.persisted).toBe(false);
+    expect(result.code).toBe('keyword_lookup_failed');
+    expect(await MarketingAiPlan.countDocuments({ businessId: bc.businessId })).toBe(0);
+  });
+
+  it('returns an existing refused plan on idempotent retry', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `refused-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Refused LLC',
+      accountCurrencyCode: 'USD',
+      factVersions: [{ version: 1, source: 'setup_call_confirmed', savedAt: new Date(), fields: {} }],
+      setupCallConfirmedAt: new Date(),
+      latestFactVersion: 1,
+    });
+    await persistKeywordLookupRefusal(bc.businessId, {
+      factVersion: 1,
+      accountCustomerId: '',
+      accountCurrencyCode: 'USD',
+      code: 'no_ads_account',
+    });
+    const first = await generateImmutableMarketingAiPlan(bc.businessId);
+    const second = await generateImmutableMarketingAiPlan(bc.businessId);
+    expect(first.plan.status).toBe('refused');
+    expect(second.idempotent).toBe(true);
+    expect(String(first.plan._id)).toBe(String(second.plan._id));
+  });
+
+  it('rejects out-of-scope send-back corrections', async () => {
+    expect(validateSendBackRewriteScope({ place: 'Dallas' }, 'ad_copy_off_brand').code).toBe(
+      'send_back_scope_violation',
+    );
+  });
+
+  it('rejects send-back place changes without a new lookup', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `place-rewrite-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Place Rewrite LLC',
+      accountCurrencyCode: 'USD',
+      factVersions: [{ version: 1, source: 'setup_call_confirmed', savedAt: new Date(), fields: {} }],
+      setupCallConfirmedAt: new Date(),
+      latestFactVersion: 1,
+    });
+    const parent = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'sent_back',
+      frozenInputKey: `parent-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      recommended: {
+        slot: 'recommended',
+        action: 'forms',
+        offer: 'Plumbing',
+        place: 'Austin',
+        createdBudgetMicros: 1_000_000,
+      },
+    });
+    const { rewriteMarketingAiPlanFromSendBack } = require('../services/capabilities/leadCampaignRegenerationService');
+    const result = await rewriteMarketingAiPlanFromSendBack(
+      bc.businessId,
+      parent._id,
+      'place_not_clear',
+      { place: 'Dallas' },
+    );
+    expect(result.code).toBe('send_back_scope_violation');
+    expect(result.persisted).toBe(false);
+    const stillSentBack = await MarketingAiPlan.findById(parent._id).lean();
+    expect(stillSentBack?.status).toBe('sent_back');
+  });
+
+  it('accepts a ready plan idempotently and rejects non-ready states', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `accept-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Accept LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 1,
+    });
+    const plan = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'ready',
+      frozenInputKey: `accept-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      planTier: 'starter',
+      combinedCeilingMicros: 10_000_000,
+      recommended: {
+        slot: 'recommended',
+        action: 'forms',
+        offer: 'Plumbing',
+        place: 'Austin',
+        createdBudgetMicros: 1_000_000,
+        headlines: [{ text: 'H1', source: { type: 'fact' } }],
+        descriptions: [{ text: 'D1', source: { type: 'fact' } }],
+      },
+      strategyTrace: {
+        candidates: buildMarketingAiPlanCandidateCatalog(
+          {
+            headlines: [{ text: 'H1' }],
+            descriptions: [{ text: 'D1' }],
+          },
+          null,
+        ),
+      },
+    });
+    process.env.GOOGLE_ADS_API_MOCK = 'true';
+    const first = await acceptMarketingAiPlanReview(bc.businessId, plan._id);
+    expect(first.outcome).toBe('accepted');
+    const second = await acceptMarketingAiPlanReview(bc.businessId, plan._id);
+    expect(second.outcome).toBe('accepted');
+    expect(second.idempotent).toBe(true);
+  });
+
+  it('returns refused outcome without accepting a refused plan', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `refused-accept-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Refused Accept LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 1,
+    });
+    const refused = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'refused',
+      frozenInputKey: `ref-accept-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      planTier: 'starter',
+      combinedCeilingMicros: 10_000_000,
+      blockers: [{ code: 'no_offer', owner: 'operator' }],
+    });
+    process.env.GOOGLE_ADS_API_MOCK = 'true';
+    const refusedResult = await acceptMarketingAiPlanReview(bc.businessId, refused._id);
+    expect(refusedResult.outcome).toBe('refused');
+  });
+
+  it('returns stale without accepting when fact version changes', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `stale-accept-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Stale Accept LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 2,
+    });
+    const plan = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'ready',
+      frozenInputKey: `stale-accept-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      planTier: 'starter',
+      combinedCeilingMicros: 10_000_000,
+    });
+    process.env.GOOGLE_ADS_API_MOCK = 'true';
+    const result = await acceptMarketingAiPlanReview(bc.businessId, plan._id);
+    expect(result.outcome).toBe('stale');
+    const saved = await MarketingAiPlan.findById(plan._id).lean();
+    expect(saved?.status).toBe('stale');
+  });
+
+  it('records reconfirmation_required for place_not_clear send-back', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `place-sb-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Place SB LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 1,
+    });
+    const plan = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'ready',
+      frozenInputKey: `place-sb-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      planTier: 'starter',
+      combinedCeilingMicros: 10_000_000,
+      recommended: {
+        slot: 'recommended',
+        action: 'forms',
+        offer: 'Plumbing',
+        place: 'Austin',
+        createdBudgetMicros: 1_000_000,
+      },
+    });
+    process.env.GOOGLE_ADS_API_MOCK = 'true';
+    const result = await sendBackMarketingAiPlanReview(bc.businessId, plan._id, 'place_not_clear', []);
+    expect(result.outcome).toBe('sent_back');
+    const refreshedBc = await BusinessContext.findOne({ businessId: bc.businessId }).lean();
+    const key = `${String(plan._id)}:place_not_clear`;
+    expect(refreshedBc?.marketingPlanOperatorOutcomes?.[key]?.code).toBe('reconfirmation_required');
+  });
+
+  it('rejects readback_mismatch send-back from ready plan', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `rb-ready-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'RB Ready LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 1,
+    });
+    const plan = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'ready',
+      frozenInputKey: `rb-ready-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      planTier: 'starter',
+      combinedCeilingMicros: 10_000_000,
+    });
+    await expect(
+      sendBackMarketingAiPlanReview(bc.businessId, plan._id, 'readback_mismatch', []),
+    ).rejects.toMatchObject({ code: 'validation_error' });
+  });
+
+  it('sends back internal_review plan with readback_mismatch without item ids', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `rb-ir-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'RB IR LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 1,
+      factVersions: [{ version: 1, source: 'setup_call_confirmed', savedAt: new Date(), fields: {} }],
+      setupCallConfirmedAt: new Date(),
+    });
+    await persistKeywordLookupRefusal(bc.businessId, {
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      code: 'no_ads_account',
+    });
+    const plan = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'internal_review',
+      frozenInputKey: `rb-ir-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      planTier: 'starter',
+      combinedCeilingMicros: 10_000_000,
+      readBackBySlot: { recommended: { mismatches: { budget: '1' } } },
+      recommended: {
+        slot: 'recommended',
+        action: 'forms',
+        offer: 'Plumbing',
+        place: 'Austin',
+        createdBudgetMicros: 1_000_000,
+      },
+    });
+    process.env.GOOGLE_ADS_API_MOCK = 'true';
+    const result = await sendBackMarketingAiPlanReview(bc.businessId, plan._id, 'readback_mismatch', []);
+    expect(result.outcome).toBe('sent_back');
+    const saved = await MarketingAiPlan.findById(plan._id).lean();
+    expect(saved?.sendBackReason).toBe('readback_mismatch');
+    expect(saved?.reviewerInputs?.removeItemIds).toEqual([]);
+  });
+
+  it('blocks legacy Ads creation when a marketing AI plan exists', async () => {
+    const { createLeadCampaignsForSetupRun } = require('../services/capabilities/leadCampaignCreationService');
+    const { AdsProviderPreconditionError } = require('../services/capabilities/adsAutoCampaignService');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const SetupRun = mongoose.model('SetupRun');
+    const user = await User.create({ email: `legacy-block-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Legacy Block LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 1,
+    });
+    const run = await SetupRun.create({ businessId: bc.businessId, status: 'SUCCEEDED' });
+    await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'ready',
+      frozenInputKey: `legacy-block-${Date.now()}`,
+      frozenInputs: {},
+      factVersion: 1,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      recommended: {
+        slot: 'recommended',
+        action: 'forms',
+        offer: 'Plumbing',
+        place: 'Austin',
+        createdBudgetMicros: 1_000_000,
+      },
+    });
+    const { createLogger } = require('../lib/observability/logger');
+    await expect(
+      createLeadCampaignsForSetupRun({
+        setupRunId: run._id,
+        businessId: bc.businessId,
+        customerId: '1234567890',
+        bc,
+        conversionArtifacts: [],
+        logger: createLogger('test'),
+      }),
+    ).rejects.toBeInstanceOf(AdsProviderPreconditionError);
+  });
+
+  it('marks page-checked plans stale on read after 14 days', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `stale-${Date.now()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Stale LLC',
+      accountCurrencyCode: 'USD',
+      latestFactVersion: 1,
+      setupCallBoundScrapeRunId: scrapeId,
+    });
+    const plan = await MarketingAiPlan.create({
+      businessId: bc.businessId,
+      status: 'ready',
+      frozenInputKey: `k-${Date.now()}`,
+      frozenInputs: { factVersionId: 1 },
+      factVersion: 1,
+      boundScrapeRunId: scrapeId,
+      accountCustomerId: '123',
+      accountCurrencyCode: 'USD',
+      planTier: 'starter',
+      combinedCeilingMicros: 10_000_000,
+      pageCheckedAt: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000),
+    });
+    const result = await ensureMarketingAiPlanFreshForRead(bc.businessId, plan._id);
+    expect(result.stopped).toBe(true);
+    expect(result.plan.status).toBe('stale');
+  });
+
+  it('continues immutable plan generation after refused keyword lookup without tier enforcement', async () => {
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({ email: `refused-${Date.now()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Refused Lookup LLC',
+      websiteUrl: 'https://refused.example',
+      services: ['Plumbing'],
+      serviceAreas: ['Austin'],
+      whoBuysToday: 'Owners',
+      howBuyersContact: 'Phone',
+      orderValueHint: '500',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Plumbing'],
+            serviceAreas: ['Austin'],
+            whoBuysToday: 'Owners',
+            howBuyersContact: 'Phone',
+            orderValueHint: '500',
+            businessName: 'Refused Lookup LLC',
+            websiteUrl: 'https://refused.example',
+            businessCountry: 'US',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+            businessHours: '9-5',
+          },
+        },
+      ],
+      keywordLookupRefusals: [
+        {
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: '',
+          languageResourceName: '',
+          code: 'no_place',
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [{ url: 'https://refused.example/', text: 'hello world '.repeat(20) }],
+          },
+        ],
+      },
+    });
+
+    const middleSelection = 'middle';
+    const result = await generateImmutableMarketingAiPlan(bc.businessId);
+    expect(result.ok).toBe(true);
+    expect(result.plan?.lookupRefusalCode).toBe('no_place');
+    expect(result.plan?.planTier).not.toBe(middleSelection);
+  });
+
+  it('refuses plan with insufficient_measured_keywords when lookup keeps only two phrases', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const IntegrationConnection = mongoose.model('IntegrationConnection');
+    const { KEYWORD_LOOKUP_COMPLETION_VERSION } = require('../constants/leadCampaign');
+    const user = await User.create({ email: `two-kw-${Date.now()}@test.com` });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      businessName: 'Two Keyword Co',
+      websiteUrl: 'https://two-kw.example',
+      services: ['Plumbing repair'],
+      serviceAreas: ['Austin'],
+      whoBuysToday: 'Owners',
+      howBuyersContact: 'Phone',
+      orderValueHint: '500',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Plumbing repair'],
+            serviceAreas: ['Austin'],
+            whoBuysToday: 'Owners',
+            howBuyersContact: 'Phone',
+            orderValueHint: '500',
+            businessName: 'Two Keyword Co',
+            websiteUrl: 'https://two-kw.example',
+            businessCountry: 'US',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+            businessHours: '9-5',
+          },
+        },
+      ],
+      keywordLookupCompletions: [
+        {
+          ok: true,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: 'geoTargetConstants/2001',
+          languageResourceName: 'languageConstants/1000',
+          place: 'Austin',
+          sentSeeds: ['plumbing repair'],
+          kept: [
+            { text: 'plumbers near me', maxCpcMicros: 2_000_000, highTopOfPageBid: 4 },
+            { text: 'emergency plumbing repair', maxCpcMicros: 1_500_000, highTopOfPageBid: 3 },
+          ],
+          negatives: [],
+          phrases: [],
+          serviceMedians: { 'Plumbing repair': 3.5 },
+          budgetMedian: 3.5,
+          keptCount: 2,
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [{ url: 'https://two-kw.example/', title: 'Plumbing repair Austin', text: 'Plumbing repair'.repeat(20) }],
+          },
+        ],
+      },
+    });
+    await IntegrationConnection.create({
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      connectionHealth: 'connected',
+      providerIdentifiers: { customerId: '1234567890', loginCustomerId: '9999999999' },
+    });
+
+    const result = await generateImmutableMarketingAiPlan(bc.businessId);
+    expect(result.ok).toBe(true);
+    expect(result.plan?.status).toBe('refused');
+    expect(result.plan?.blockers?.some((b) => b.code === 'insufficient_measured_keywords')).toBe(true);
+    expect(result.plan?.recommended?.keywords ?? []).toHaveLength(2);
+    expect(result.plan?.flags ?? []).not.toContain('order_value_missing');
+  });
+
+  it('adds jobsNotTaken terms as plan negatives', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const IntegrationConnection = mongoose.model('IntegrationConnection');
+    const { KEYWORD_LOOKUP_COMPLETION_VERSION } = require('../constants/leadCampaign');
+    const user = await User.create({ email: 'jobs-not-taken@test.com' });
+    const scrapeId = new mongoose.Types.ObjectId();
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      websiteUrl: 'https://jobs-not-taken.example',
+      services: ['Plumbing repair'],
+      serviceAreas: ['Austin'],
+      orderValueHint: '500',
+      accountCurrencyCode: 'USD',
+      managedAdsAccountConsentAt: new Date(),
+      setupCallBoundScrapeRunId: scrapeId,
+      latestFactVersion: 1,
+      factVersions: [
+        {
+          version: 1,
+          savedAt: new Date(),
+          source: 'setup_call_confirmed',
+          fields: {
+            services: ['Plumbing repair'],
+            serviceAreas: ['Austin'],
+            orderValueHint: '500',
+            websiteUrl: 'https://jobs-not-taken.example',
+            businessCountry: 'US',
+            weeklyCapacityStatus: 'known',
+            weeklyCapacity: 5,
+            nextBuyerStep: 'quote',
+            jobsNotTaken: ['water heater'],
+          },
+        },
+      ],
+      keywordLookupCompletions: [
+        {
+          ok: true,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+          factVersion: 1,
+          accountCustomerId: '1234567890',
+          accountCurrencyCode: 'USD',
+          geoTargetResourceName: 'geoTargetConstants/2001',
+          languageResourceName: 'languageConstants/1000',
+          place: 'Austin',
+          kept: [
+            { text: 'plumbers near me', maxCpcMicros: 2_000_000, monthlySearches: 80, highTopOfPageBid: 4 },
+            { text: 'drain cleaning', maxCpcMicros: 1_500_000, monthlySearches: 60, highTopOfPageBid: 3 },
+            { text: 'emergency plumbing repair', maxCpcMicros: 1_000_000, monthlySearches: 50, highTopOfPageBid: 6 },
+          ],
+          negatives: ['parts'],
+          phrases: [],
+          serviceMedians: { 'Plumbing repair': 4 },
+          budgetMedian: 4,
+          keptCount: 3,
+          keptMonthlySearches: 190,
+        },
+      ],
+      rawScrapeOutput: {
+        runs: [
+          {
+            scrapeRunId: scrapeId,
+            pages: [{ url: 'https://jobs-not-taken.example/', title: 'Plumbing repair', text: 'Plumbing repair'.repeat(20) }],
+          },
+        ],
+      },
+    });
+    await IntegrationConnection.create({
+      businessId: bc.businessId,
+      provider: 'google_ads',
+      connectionHealth: 'connected',
+      providerIdentifiers: { customerId: '1234567890', loginCustomerId: '9999999999' },
+    });
+
+    const result = await generateImmutableMarketingAiPlan(bc.businessId);
+    expect(result.ok).toBe(true);
+    expect(result.plan?.recommended?.negatives ?? []).toEqual(
+      expect.arrayContaining(['parts', 'water heater'])
+    );
+    expect(result.plan?.recommended?.clicksPerBookedJob ?? null).toBeNull();
   });
 });

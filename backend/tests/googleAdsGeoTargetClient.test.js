@@ -577,6 +577,8 @@ describe('googleAdsGeoTargetClient', () => {
       if (!result.ok) return;
       expect(result.ideas.length).toBeGreaterThan(0);
       expect(result.ideas.length).toBeLessThanOrEqual(KEYWORD_IDEAS_PAGE_SIZE);
+      expect(result.ideas[0]?.keywordIdeaMetrics?.lowTopOfPageBidMicros).toBeDefined();
+      expect(result.ideas[0]?.keywordIdeaMetrics?.competition).toBeDefined();
       expect(axios.post).not.toHaveBeenCalled();
     });
 

@@ -86,7 +86,7 @@ describe('googleAdsCampaignClient', () => {
       manualCpc: { enhancedCpcEnabled: false },
       networkSettings: {
         targetGoogleSearch: true,
-        targetSearchNetwork: true,
+        targetSearchNetwork: false,
         targetContentNetwork: false,
       },
     });
@@ -232,6 +232,17 @@ describe('googleAdsCampaignClient', () => {
         matchType: 'PHRASE',
       },
     });
+  });
+
+  it('buildAdGroupKeywordCreatePayload sends maxCpcMicros as cpcBidMicros', () => {
+    const payload = buildAdGroupKeywordCreatePayload({
+      adGroupResourceName: 'customers/1234567890/adGroups/99',
+      keywordText: 'plumbing Springfield',
+      matchType: 'PHRASE',
+      maxCpcMicros: 2_500_000,
+    });
+
+    expect(payload.keyword.cpcBidMicros).toBe(2_500_000);
   });
 
   it('buildAdGroupKeywordCreatePayload sanitizes unsafe keyword text before mutate', () => {
@@ -879,8 +890,10 @@ describe('googleAdsCampaignClient', () => {
       process.env.GOOGLE_ADS_RATE_LIMIT_BASE_MS = '1';
       process.env.GOOGLE_ADS_RATE_LIMIT_MAX_WAIT_MS = '10';
 
+      axios.post.mockReset();
       axios.post
         .mockResolvedValueOnce({ status: 429, headers: {}, data: {} })
+        .mockResolvedValueOnce({ status: 200, data: { results: [] } })
         .mockResolvedValueOnce({
           status: 200,
           data: { results: [{ resourceName: `customers/${clientId}/campaignBudgets/99` }] },
@@ -894,7 +907,7 @@ describe('googleAdsCampaignClient', () => {
       });
 
       expect(result.resourceName).toBe(`customers/${clientId}/campaignBudgets/99`);
-      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect(axios.post).toHaveBeenCalledTimes(3);
     });
   });
 

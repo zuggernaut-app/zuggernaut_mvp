@@ -93,6 +93,9 @@ function contextForOperatorPosition(source: OperatorPositionSource): OperatorCal
     contactMethods: null,
     businessHours: '',
     typicalOrderValue: null,
+    weeklyCapacity: null,
+    weeklyCapacityStatus: null,
+    nextBuyerStep: null,
   }
 }
 

@@ -3,8 +3,13 @@ import type { ReactElement } from 'react'
 import type {
   IntelligenceTestObservability,
   IntelligenceTestRunDetail,
+  IntelligenceTestRunState,
   IntelligenceTestRunStep,
 } from '../../api/intelligenceTestRuns'
+
+function isIntelligenceTestRunTerminal(state: IntelligenceTestRunState): boolean {
+  return state === 'finished' || state === 'stopped' || state === 'interrupted'
+}
 
 export const MISSING_MEDIAN_NOTE =
   'When Google returned no service-and-place median cost per click, the recommendation equals the created budget at the floor. A missing median does not refuse the plan; there is no learning minimum.'
@@ -13,6 +18,199 @@ export const JOB_VALUE_LOWERED_NOTE =
   'The recommendation is below the median cost per click, but the plan does not include the job_value_lowered flag.'
 
 export const LOOKUP_REFUSED_BUDGET_LABEL = 'No budget.'
+
+export type IntelligenceTestStrategySummaries = {
+  business: string[]
+  marketing: string[]
+}
+
+function nextBuyerStepLabel(step: string): string {
+  const labels: Record<string, string> = {
+    call_back: 'Call back',
+    quote: 'Get a quote',
+    visit: 'Visit',
+    booking: 'Booking',
+    not_sure: 'Not sure',
+  }
+  return labels[step] ?? step
+}
+
+function campaignActionLabel(action: unknown): string {
+  if (action === 'forms') return 'Website form leads'
+  if (action === 'calls') return 'Phone calls'
+  if (action === 'both') return 'Calls and forms'
+  return typeof action === 'string' ? action : '—'
+}
+
+function copyTextItems(items: unknown): string[] {
+  if (!Array.isArray(items)) return []
+  return items
+    .map((row) => {
+      if (row && typeof row === 'object' && row !== null && 'text' in row) {
+        return String((row as { text: unknown }).text ?? '').trim()
+      }
+      return typeof row === 'string' ? row.trim() : ''
+    })
+    .filter((text) => text.length > 0)
+}
+
+function findStep(steps: IntelligenceTestRunStep[], name: string): IntelligenceTestRunStep | undefined {
+  return steps.find((s) => s.name === name)
+}
+
+export function buildIntelligenceTestStrategySummaries(
+  detail: IntelligenceTestRunDetail,
+  currency: string,
+): IntelligenceTestStrategySummaries {
+  const { run, steps } = detail
+  const form = run.formInputs
+  const business: string[] = []
+  const marketing: string[] = []
+
+  business.push(
+    `${form.businessName} sells “${form.offer}” to ${form.buyer.toLowerCase()}.`,
+  )
+  business.push(`Service area for ads: ${form.serviceArea} (${form.country}).`)
+  business.push(`Buyers typically reach them via ${form.buyerContactMethod.toLowerCase()}.`)
+  business.push(`What usually happens next: ${nextBuyerStepLabel(form.nextBuyerStep)}.`)
+  if (form.jobValue === 'not_sure' || form.jobValue === '') {
+    business.push('Typical job value was not confirmed on the call.')
+  } else {
+    business.push(`Typical job value from the call: ${form.jobValue} (${currency}).`)
+  }
+  if (form.weeklyCapacity === 'not_sure') {
+    business.push('Weekly capacity was not confirmed on the call.')
+  } else {
+    business.push(`Weekly capacity from the call: ${form.weeklyCapacity}.`)
+  }
+
+  const scrapeStep = findStep(steps, 'signup_scrape')
+  const pageCount = scrapeStep?.result?.pageCount
+  if (typeof pageCount === 'number' && pageCount > 0) {
+    business.push(`Website scrape stored ${pageCount} pages from ${form.website}.`)
+  }
+
+  const planStep = findStep(steps, 'generate_immutable_plan')
+  const plan = planStep?.result ?? null
+  const blockers = Array.isArray(plan?.blockers) ? (plan.blockers as { code?: string; message?: string }[]) : []
+
+  if (run.lookupOutcome === 'refused' && run.lookupRefusalCode) {
+    marketing.push(
+      `Keyword research was refused (${run.lookupRefusalCode}). No campaign budget or keywords were finalized.`,
+    )
+    return { business, marketing }
+  }
+
+  if (!plan) {
+    if (run.state !== 'finished') {
+      marketing.push('Marketing strategy was not written because the run did not finish.')
+    } else {
+      marketing.push('Marketing strategy was not written (plan step missing).')
+    }
+    return { business, marketing }
+  }
+
+  const planStatus = typeof plan.status === 'string' ? plan.status : '—'
+  const refused = plan.refusal === true
+  if (refused || planStatus === 'refused') {
+    business.push('Business viability: plan refused.')
+    for (const b of blockers) {
+      if (b.message) business.push(`Blocker: ${b.message}`)
+      else if (b.code) business.push(`Blocker: ${b.code}.`)
+    }
+  } else {
+    business.push(`Business viability: plan ${planStatus} (tier ${String(plan.planTier ?? run.planLevel)}).`)
+  }
+
+  const recommended = (plan.recommended ?? null) as Record<string, unknown> | null
+  if (!recommended) {
+    marketing.push('No recommended campaign slot was built on this plan.')
+    return { business, marketing }
+  }
+
+  marketing.push(
+    `Recommended campaign: ${campaignActionLabel(recommended.action)} for “${String(recommended.offer ?? form.offer)}” in ${String(recommended.place ?? form.serviceArea)}.`,
+  )
+  const finalUrl = typeof recommended.finalUrl === 'string' ? recommended.finalUrl : form.website
+  marketing.push(`Landing page: ${finalUrl}.`)
+
+  const keywords = copyTextItems(recommended.keywords)
+  if (keywords.length > 0) {
+    marketing.push(`Keywords (${keywords.length}): ${keywords.join('; ')}.`)
+  } else {
+    marketing.push('No keywords were attached to the recommended slot.')
+  }
+
+  const headlines = copyTextItems(recommended.headlines)
+  if (headlines.length > 0) {
+    marketing.push(`Headlines: ${headlines.join(' | ')}.`)
+  }
+  const descriptions = copyTextItems(recommended.descriptions)
+  if (descriptions.length > 0) {
+    marketing.push(`Descriptions: ${descriptions.join(' | ')}.`)
+  }
+
+  const proof =
+    recommended.proofLine && typeof recommended.proofLine === 'object' && recommended.proofLine !== null
+      ? String((recommended.proofLine as { text?: unknown }).text ?? '').trim()
+      : ''
+  if (proof) {
+    marketing.push(`Proof line from scrape: “${proof}”.`)
+  }
+
+  const recMicros = recommended.recommendationMicros
+  const createdMicros = recommended.createdBudgetMicros
+  const learningMicros = recommended.learningMinimumMicros
+  const ceilingMicros = plan.combinedCeilingMicros
+  marketing.push(
+    `Daily budget recommendation ${formatMicros(recMicros, currency)}; created budget at floor ${formatMicros(createdMicros, currency)}; plan ceiling ${formatMicros(ceilingMicros, currency)}.`,
+  )
+  if (learningMicros == null || learningMicros === undefined) {
+    marketing.push('Learning minimum: not set (Google did not return a measured cost per click).')
+  } else {
+    marketing.push(`Learning minimum: ${formatMicros(learningMicros, currency)} per day.`)
+  }
+
+  const flags = Array.isArray(plan.flags) ? (plan.flags as string[]) : []
+  if (flags.length > 0) {
+    marketing.push(`Plan notes: ${flags.join(', ').replace(/_/g, ' ')}.`)
+  }
+
+  const alt = plan.alternative as Record<string, unknown> | null | undefined
+  if (alt && Object.keys(alt).length > 0) {
+    marketing.push('An alternative campaign slot was also built.')
+  } else {
+    marketing.push('No second (alternative) campaign on this plan.')
+  }
+
+  return { business, marketing }
+}
+
+function StrategySummarySection({
+  summaries,
+}: {
+  summaries: IntelligenceTestStrategySummaries
+}): ReactElement | null {
+  if (summaries.business.length < 1 && summaries.marketing.length < 1) {
+    return null
+  }
+  return (
+    <section style={{ marginTop: '2rem', paddingTop: '1rem', borderTop: '1px solid #ddd' }}>
+      <h3>Business strategy (readable)</h3>
+      <ul>
+        {summaries.business.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      <h3>Marketing strategy (readable)</h3>
+      <ul>
+        {summaries.marketing.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 function formatMicros(micros: unknown, currency = 'USD'): string {
   const n = Number(micros)
@@ -39,6 +237,61 @@ function renderScalar(value: unknown): string {
   if (value === null || value === undefined) return '—'
   if (typeof value === 'object') return JSON.stringify(value, null, 2)
   return String(value)
+}
+
+function renderSeedList(value: unknown): string {
+  if (!Array.isArray(value)) return renderScalar(value)
+  return value.map((entry) => String(entry ?? '').trim()).filter(Boolean).join('\n') || '—'
+}
+
+function renderRejectedSeeds(value: unknown): string {
+  if (!Array.isArray(value)) return renderScalar(value)
+  const lines = value
+    .map((row) => {
+      if (row && typeof row === 'object' && row !== null) {
+        const seed = String((row as { seed?: unknown }).seed ?? '').trim()
+        const reason = String((row as { reason?: unknown }).reason ?? '').trim()
+        return seed ? `${seed} (${reason || 'rejected'})` : ''
+      }
+      return String(row ?? '').trim()
+    })
+    .filter((line) => line.length > 0)
+  return lines.join('\n') || '—'
+}
+
+function renderKeywordLookupPhrases(phrases: unknown): string {
+  if (!Array.isArray(phrases)) return renderScalar(phrases)
+  const lines = phrases.map((row) => {
+    if (!row || typeof row !== 'object') return String(row ?? '')
+    const p = row as Record<string, unknown>
+    const text = String(p.text ?? '').trim()
+    const parts = [
+      text,
+      p.monthlySearches != null ? `searches=${p.monthlySearches}` : null,
+      p.averageCpc != null ? `avgCpc=${p.averageCpc}` : null,
+      p.lowTopOfPageBid != null ? `lowBid=${p.lowTopOfPageBid}` : null,
+      p.highTopOfPageBid != null ? `highBid=${p.highTopOfPageBid}` : null,
+      p.competition != null ? `competition=${p.competition}` : null,
+    ].filter(Boolean)
+    return parts.join(' · ')
+  })
+  return lines.join('\n') || '—'
+}
+
+function renderKeptKeywords(kept: unknown): string {
+  if (!Array.isArray(kept)) return renderScalar(kept)
+  const lines = kept.map((row) => {
+    if (!row || typeof row !== 'object') return String(row ?? '')
+    const p = row as Record<string, unknown>
+    const text = String(p.text ?? '').trim()
+    const bid =
+      p.maxCpcMicros != null && Number.isFinite(Number(p.maxCpcMicros))
+        ? `maxCpcMicros=${p.maxCpcMicros}`
+        : null
+    const flag = p.high_bid_above_job_share === true ? 'high_bid_above_job_share' : null
+    return [text, bid, flag].filter(Boolean).join(' · ')
+  })
+  return lines.join('\n') || '—'
 }
 
 function GoogleLookupDiagnostics({
@@ -213,9 +466,28 @@ function StepResultBody({
         <dd>{renderScalar(r.place)}</dd>
         <dt>Language</dt>
         <dd>{renderScalar(r.language)}</dd>
-        <dt>Seeds</dt>
+        <dt>Service</dt>
+        <dd>{renderScalar(r.service)}</dd>
+        <dt>Primary seed</dt>
+        <dd>{renderScalar(r.primarySeed)}</dd>
+        <dt>Fact version</dt>
+        <dd>{renderScalar(r.factVersion)}</dd>
+      </dl>
+    )
+  }
+
+  if (step.name === 'expand_short_seeds') {
+    return (
+      <dl>
+        <dt>Place</dt>
+        <dd>{renderScalar(r.place)}</dd>
+        <dt>Language</dt>
+        <dd>{renderScalar(r.language)}</dd>
+        <dt>Service</dt>
+        <dd>{renderScalar(r.service)}</dd>
+        <dt>Prompt candidate phrases</dt>
         <dd>
-          {Array.isArray(r.seeds) ? (r.seeds as unknown[]).join(', ') : renderScalar(r.seeds)}
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderSeedList(r.candidatePhrases ?? r.sentSeeds)}</pre>
         </dd>
         <dt>Fact version</dt>
         <dd>{renderScalar(r.factVersion)}</dd>
@@ -248,28 +520,56 @@ function StepResultBody({
     }
     return (
       <dl>
-        <dt>Account customer id</dt>
-        <dd>{renderScalar(r.accountCustomerId)}</dd>
+        <dt>Place</dt>
+        <dd>{renderScalar(r.place)}</dd>
+        <dt>Geo id</dt>
+        <dd>{renderScalar(r.geoTargetResourceName)}</dd>
         <dt>Account currency</dt>
         <dd>{renderScalar(r.accountCurrencyCode)}</dd>
-        <dt>Geo target</dt>
-        <dd>{renderScalar(r.geoTargetResourceName)}</dd>
-        <dt>Language</dt>
-        <dd>{renderScalar(r.languageResourceName)}</dd>
-        <dt>Sent seeds</dt>
+        <dt>Accepted seeds</dt>
         <dd>
-          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(r.sentSeeds)}</pre>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>
+            {renderSeedList(r.acceptedSeeds ?? r.sentSeeds)}
+          </pre>
+        </dd>
+        <dt>Rejected seeds</dt>
+        <dd>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderRejectedSeeds(r.rejectedSeeds)}</pre>
         </dd>
         <dt>Phrases</dt>
         <dd>
-          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(r.phrases)}</pre>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderKeywordLookupPhrases(r.phrases)}</pre>
         </dd>
-        <dt>Service medians</dt>
+        <dt>Kept</dt>
         <dd>
-          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(r.serviceMedians)}</pre>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderKeptKeywords(r.kept)}</pre>
         </dd>
-        <dt>Flags</dt>
-        <dd>{Array.isArray(r.flags) ? (r.flags as unknown[]).join(', ') : renderScalar(r.flags)}</dd>
+        <dt>Negatives</dt>
+        <dd>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderSeedList(r.negatives)}</pre>
+        </dd>
+        <dt>Flagged</dt>
+        <dd>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(r.flagged)}</pre>
+        </dd>
+        <dt>Kept monthly searches vs weekly capacity</dt>
+        <dd>
+          {renderScalar(r.keptMonthlySearches)} / {renderScalar(r.weeklyCapacity)} weekly jobs
+        </dd>
+        {typeof r.cityCapacityNote === 'string' && r.cityCapacityNote ? (
+          <>
+            <dt>City capacity note</dt>
+            <dd>{r.cityCapacityNote}</dd>
+          </>
+        ) : null}
+        {r.clicksPerBookedJob != null && r.clicksPerBookedJob !== '' ? (
+          <>
+            <dt>Clicks per booked job (assumption)</dt>
+            <dd>{renderScalar(r.clicksPerBookedJob)}</dd>
+          </>
+        ) : null}
+        <dt>Budget median</dt>
+        <dd>{renderScalar(r.budgetMedian ?? r.serviceMedians)}</dd>
       </dl>
     )
   }
@@ -338,6 +638,10 @@ export function IntelligenceTestRunResults({ detail }: IntelligenceTestRunResult
   const lookupRefused = run.lookupOutcome === 'refused'
   const currency =
     typeof detail.run.formInputs?.country === 'string' && detail.run.formInputs.country === 'IN' ? 'INR' : 'USD'
+  const showStrategySummaries = isIntelligenceTestRunTerminal(run.state)
+  const strategySummaries = showStrategySummaries
+    ? buildIntelligenceTestStrategySummaries(detail, currency)
+    : null
 
   return (
     <section>
@@ -381,6 +685,8 @@ export function IntelligenceTestRunResults({ detail }: IntelligenceTestRunResult
           </li>
         ))}
       </ol>
+
+      {strategySummaries ? <StrategySummarySection summaries={strategySummaries} /> : null}
     </section>
   )
 }

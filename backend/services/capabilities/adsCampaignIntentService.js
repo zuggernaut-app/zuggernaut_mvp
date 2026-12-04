@@ -269,14 +269,14 @@ function validateCampaignIntent(intent) {
   const network = campaign.networkSettings ?? {};
   if (
     network.targetGoogleSearch !== true ||
-    network.targetSearchNetwork !== true ||
+    network.targetSearchNetwork !== false ||
     network.targetContentNetwork !== false
   ) {
     issues.push(
       issue(
         ADS_INTENT_CODES.INVALID_NETWORK_SETTINGS,
         'campaign.networkSettings',
-        'Campaign network settings must target Google Search and Search Network only.',
+        'Campaign network settings must target Google Search only (Search partners off).',
         'campaign'
       )
     );

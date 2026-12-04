@@ -58,6 +58,7 @@ const { sanitizeKeywordSeeds } = require('./googleAdsCampaignComplianceService')
 const BusinessContext = mongoose.model('BusinessContext');
 
 const CampaignPlan = mongoose.model('CampaignPlan');
+const { MarketingAiPlan } = require('../../models/CampaignPlan');
 const IntegrationArtifact = mongoose.model('IntegrationArtifact');
 
 /** @type {boolean | null} */
@@ -154,6 +155,14 @@ function businessContextForSlot(bc, slotPlan) {
  */
 async function createLeadCampaignsForSetupRun(ctx) {
   const { setupRunId, businessId, customerId, bc, conversionArtifacts, logger, onlySlot } = ctx;
+
+  const marketingAiPlanBound = await MarketingAiPlan.exists({ businessId });
+  if (marketingAiPlanBound) {
+    throw new AdsProviderPreconditionError(
+      'Google Ads campaign creation requires an accepted marketing AI plan.',
+      'ADS_MARKETING_PLAN_NOT_ACCEPTED',
+    );
+  }
 
   const currencyCode =
     process.env.GOOGLE_ADS_API_MOCK === 'true' || process.env.GOOGLE_ADS_API_ENABLED !== 'true'
@@ -522,6 +531,7 @@ async function createLeadCampaignsForSetupRun(ctx) {
             keywordText: keyword.text,
             matchType: keyword.matchType,
             keywordIndex: index,
+            maxCpcMicros: keyword.maxCpcMicros,
           }),
         () => ({
           slot,

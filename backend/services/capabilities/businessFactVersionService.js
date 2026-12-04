@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const mongoose = require('mongoose');
+const { isLlmEnabled, completeJson, LlmClientError } = require('../ai/llmClient');
 
 const BusinessContext = mongoose.model('BusinessContext');
 
@@ -111,6 +112,9 @@ function snapshotFromBusinessContextDoc(doc) {
 
 const KEYWORD_LOOKUP_SEED_MAX_WORDS = 10;
 const KEYWORD_LOOKUP_SEED_MAX_CHARS = 80;
+const MEASURED_LOOKUP_SEED_MIN_WORDS = 2;
+const MEASURED_LOOKUP_SEED_MAX_WORDS = 4;
+const MEASURED_LOOKUP_MAX_SEEDS = 8;
 
 /**
  * @param {string} text
@@ -156,20 +160,197 @@ function trimmedServiceFillsKeywordSeedLimits(trimmedService) {
 
 /**
  * @param {string} trimmedService
- * @param {string} place
+ * @param {string} [_place] — unused; kept for call-site compatibility
  */
-function buildKeywordLookupSentSeed(trimmedService, place) {
-  const serviceWords = splitSeedWords(trimmedService);
+function buildKeywordLookupSentSeed(trimmedService, _place) {
+  let service = String(trimmedService ?? '').trim();
+  const place = String(_place ?? '').trim();
+  if (place) {
+    const placeNorm = place.toLowerCase();
+    const cityToken = placeNorm.split(/[,\s]+/).filter(Boolean)[0] ?? '';
+    const words = splitSeedWords(service);
+    const stripped = words.filter((w) => w.toLowerCase() !== placeNorm && w.toLowerCase() !== cityToken);
+    if (stripped.length > 0) {
+      service = stripped.join(' ');
+    }
+  }
+  const serviceWords = splitSeedWords(service);
   if (serviceWords.length === 0) {
     return '';
   }
   if (serviceWords[0].length > KEYWORD_LOOKUP_SEED_MAX_CHARS) {
     return '';
   }
-  const sourceWords = trimmedServiceFillsKeywordSeedLimits(trimmedService)
-    ? serviceWords
-    : [...serviceWords, place];
-  return longestSeedPrefix(sourceWords);
+  return longestSeedPrefix(serviceWords);
+}
+
+/**
+ * @param {string} word
+ * @param {string} offerStem
+ */
+function wordMatchesOfferPrefixStem(word, offerStem) {
+  const stem = String(offerStem ?? '').toLowerCase().trim();
+  const w = String(word ?? '').toLowerCase().trim();
+  if (!stem || !w || stem === 'service') {
+    return false;
+  }
+  return w.startsWith(stem) || stem.startsWith(w);
+}
+
+/**
+ * @param {string} offer
+ */
+function primaryOfferStem(offer) {
+  const words = splitSeedWords(offer);
+  return words[0]?.toLowerCase() ?? '';
+}
+
+/**
+ * @param {string} phrase
+ * @param {string} offerStem
+ */
+function phraseContainsOfferStem(phrase, offerStem) {
+  const words = splitSeedWords(phrase);
+  return words.some((w) => wordMatchesOfferPrefixStem(w, offerStem));
+}
+
+/**
+ * @param {string} text
+ * @param {number} minWords
+ * @param {number} maxWords
+ */
+function normalizeSeedPhraseWords(text, minWords, maxWords, allowSingleWord) {
+  const words = splitSeedWords(text);
+  if (words.length === 0) {
+    return '';
+  }
+  if (words.length === 1 && allowSingleWord) {
+    return words[0].slice(0, KEYWORD_LOOKUP_SEED_MAX_CHARS);
+  }
+  if (words.length < minWords) {
+    return '';
+  }
+  const kept = words.slice(0, maxWords);
+  const phrase = kept.join(' ');
+  if (phrase.length > KEYWORD_LOOKUP_SEED_MAX_CHARS) {
+    return longestSeedPrefix(kept);
+  }
+  return phrase;
+}
+
+/**
+ * @param {string} title
+ * @param {string} offerStem
+ * @param {string} place
+ */
+function titlePhrasesMatchingOfferStem(title, offerStem, place) {
+  const raw = String(title ?? '').trim();
+  if (!raw || !offerStem) {
+    return [];
+  }
+  const placeTokens = new Set(
+    String(place ?? '')
+      .toLowerCase()
+      .split(/[,\s]+/)
+      .filter(Boolean),
+  );
+  const words = raw.split(/\s+/).filter(Boolean);
+  /** @type {string[]} */
+  const found = [];
+  for (let start = 0; start < words.length; start++) {
+    for (let len = MEASURED_LOOKUP_SEED_MIN_WORDS; len <= MEASURED_LOOKUP_SEED_MAX_WORDS; len++) {
+      const slice = words.slice(start, start + len);
+      if (slice.length < MEASURED_LOOKUP_SEED_MIN_WORDS) {
+        continue;
+      }
+      if (!slice.some((w) => wordMatchesOfferPrefixStem(w, offerStem))) {
+        continue;
+      }
+      const filtered = slice.filter((w) => !placeTokens.has(w.toLowerCase().replace(/[^a-z0-9]/gi, '')));
+      if (filtered.length < MEASURED_LOOKUP_SEED_MIN_WORDS) {
+        continue;
+      }
+      const phrase = normalizeSeedPhraseWords(filtered.join(' '), MEASURED_LOOKUP_SEED_MIN_WORDS, MEASURED_LOOKUP_SEED_MAX_WORDS, false);
+      if (phrase) {
+        found.push(phrase);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Build 1–8 Keyword Planner seeds for the first confirmed service (measured lookup).
+ *
+ * @param {object} params
+ * @param {string} params.offer
+ * @param {string} params.place
+ * @param {object[]} [params.pages] — signup scrape pages (`url`, `title` only)
+ * @param {string} [params.businessName]
+ * @returns {{ sentSeeds: string[], service: string }}
+ */
+function expandMeasuredKeywordLookupSeeds(params) {
+  const offer = String(params.offer ?? '').trim();
+  const place = String(params.place ?? '').trim();
+  const pages = Array.isArray(params.pages) ? params.pages : [];
+  const businessName = String(params.businessName ?? '').trim().toLowerCase();
+  const offerStem = primaryOfferStem(offer);
+  const allowSingle = splitSeedWords(offer).length === 1;
+  const offerSeed = normalizeSeedPhraseWords(
+    buildKeywordLookupSentSeed(offer, place),
+    MEASURED_LOOKUP_SEED_MIN_WORDS,
+    MEASURED_LOOKUP_SEED_MAX_WORDS,
+    allowSingle,
+  );
+
+  const seen = new Set();
+  /** @type {string[]} */
+  const seeds = [];
+
+  const pushSeed = (phrase) => {
+    const normalized = String(phrase ?? '')
+      .toLowerCase()
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (!normalized || seen.has(normalized)) {
+      return;
+    }
+    if (businessName && normalized.includes(businessName)) {
+      return;
+    }
+    const placeTokens = String(place)
+      .toLowerCase()
+      .split(/[,\s]+/)
+      .filter(Boolean);
+    const words = splitSeedWords(phrase);
+    if (words.some((w) => placeTokens.includes(w.toLowerCase()))) {
+      return;
+    }
+    seen.add(normalized);
+    seeds.push(phrase);
+  };
+
+  if (offerSeed) {
+    pushSeed(offerSeed);
+  }
+
+  for (const page of pages) {
+    if (seeds.length >= MEASURED_LOOKUP_MAX_SEEDS) {
+      break;
+    }
+    const title = String(page?.title ?? '').trim();
+    if (!title) {
+      continue;
+    }
+    for (const phrase of titlePhrasesMatchingOfferStem(title, offerStem, place)) {
+      if (seeds.length >= MEASURED_LOOKUP_MAX_SEEDS) {
+        break;
+      }
+      pushSeed(phrase);
+    }
+  }
+
+  return { sentSeeds: seeds, service: offer };
 }
 
 /**
@@ -230,21 +411,21 @@ function deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot(snapshot) {
     return { ok: false };
   }
 
-  /** @type {Array<{ service: string, seed: string }>} */
-  const kept = [];
+  let firstService = null;
   for (const entry of services) {
     const service = String(entry ?? '').trim();
-    if (!service) {
-      continue;
+    if (service) {
+      firstService = service;
+      break;
     }
-    const seed = buildKeywordLookupSentSeed(service, place);
-    if (!seed) {
-      continue;
-    }
-    kept.push({ service, seed });
   }
 
-  if (kept.length === 0) {
+  if (!firstService) {
+    return { ok: false };
+  }
+
+  const seed = buildKeywordLookupSentSeed(firstService, place);
+  if (!seed) {
     return { ok: false };
   }
 
@@ -253,7 +434,257 @@ function deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot(snapshot) {
     place,
     language,
     factVersion,
-    services: kept,
+    service: firstService,
+    services: [{ service: firstService, seed }],
+  };
+}
+
+/**
+ * @param {object | null | undefined} snapshot
+ * @param {object[]} pages
+ * @param {string} [businessName]
+ */
+function buildExpandedKeywordLookupSeedResult(snapshot, pages, businessName) {
+  const base = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot(snapshot);
+  if (!base?.ok) {
+    return base;
+  }
+  const expanded = expandMeasuredKeywordLookupSeeds({
+    offer: base.service,
+    place: base.place,
+    pages,
+    businessName,
+  });
+  if (expanded.sentSeeds.length < 1) {
+    return { ok: false, code: 'seed_not_ready' };
+  }
+  return {
+    ...base,
+    sentSeeds: expanded.sentSeeds,
+    services: [{ service: base.service, seed: expanded.sentSeeds[0] }],
+  };
+}
+
+/**
+ * @param {string | undefined | null} value
+ */
+function normalizeMeasuredSeedPhrase(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .trim()
+    .replace(/[,.]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * @param {string} phrase
+ * @param {string} offer
+ * @param {object[]} pages
+ */
+function measuredSeedContainsOfferOrTitleWord(phrase, offer, pages) {
+  const phraseWords = splitSeedWords(phrase);
+  const offerStem = primaryOfferStem(offer);
+  const haystack = [offer, ...pages.map((page) => String(page?.title ?? ''))].join(' ').toLowerCase();
+  return phraseWords.some((word) => {
+    const w = word.toLowerCase();
+    if (haystack.split(/\s+/).includes(w)) {
+      return true;
+    }
+    return wordMatchesOfferPrefixStem(w, offerStem);
+  });
+}
+
+/**
+ * @param {string} phrase
+ * @param {string} offer
+ * @param {object[]} pages
+ */
+function measuredSeedNamesUnknownService(phrase, offer, pages) {
+  const offerStem = primaryOfferStem(offer);
+  const words = splitSeedWords(phrase);
+  for (const word of words) {
+    if (wordMatchesOfferPrefixStem(word, offerStem)) {
+      continue;
+    }
+    let foundInTitle = false;
+    for (const page of pages) {
+      const titleWords = splitSeedWords(String(page?.title ?? ''));
+      if (titleWords.some((tw) => wordMatchesOfferPrefixStem(word, tw.toLowerCase()))) {
+        foundInTitle = true;
+        break;
+      }
+    }
+    if (!foundInTitle) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {string} proposal
+ * @param {object} ctx
+ */
+function rejectMeasuredKeywordSeedProposal(proposal, ctx) {
+  const phrase = String(proposal ?? '').trim();
+  if (!phrase) {
+    return 'empty_seed';
+  }
+  const words = splitSeedWords(phrase);
+  const normalizedOffer = normalizeMeasuredSeedPhrase(ctx.offer);
+  const normalizedPhrase = normalizeMeasuredSeedPhrase(phrase);
+  const offerWords = splitSeedWords(ctx.offer);
+  const offerIsSingleWord = offerWords.length === 1;
+  const allowSingleWord = offerIsSingleWord && normalizedPhrase === normalizedOffer;
+  if (!allowSingleWord && (words.length < MEASURED_LOOKUP_SEED_MIN_WORDS || words.length > MEASURED_LOOKUP_SEED_MAX_WORDS)) {
+    return 'word_count';
+  }
+  if (!measuredSeedContainsOfferOrTitleWord(phrase, ctx.offer, ctx.pages)) {
+    return 'missing_offer_or_title_word';
+  }
+  const placeTokens = String(ctx.place ?? '')
+    .toLowerCase()
+    .split(/[,\s]+/)
+    .filter(Boolean);
+  if (words.some((w) => placeTokens.includes(w.toLowerCase()))) {
+    return 'contains_city';
+  }
+  const businessName = String(ctx.businessName ?? '').trim().toLowerCase();
+  if (businessName && normalizedPhrase.includes(businessName)) {
+    return 'contains_business_name';
+  }
+  if (measuredSeedNamesUnknownService(phrase, ctx.offer, ctx.pages)) {
+    return 'unnamed_service';
+  }
+  return null;
+}
+
+/**
+ * @param {string[]} proposals
+ * @param {object} ctx
+ */
+function gateMeasuredKeywordLookupSeedProposals(proposals, ctx) {
+  const seen = new Set();
+  /** @type {string[]} */
+  const acceptedSeeds = [];
+  /** @type {Array<{ seed: string, reason: string }>} */
+  const rejectedSeeds = [];
+  for (const raw of Array.isArray(proposals) ? proposals : []) {
+    const phrase = String(raw ?? '').trim();
+    const normalized = normalizeMeasuredSeedPhrase(phrase);
+    if (!phrase) {
+      continue;
+    }
+    if (seen.has(normalized)) {
+      rejectedSeeds.push({ seed: phrase, reason: 'duplicate' });
+      continue;
+    }
+    const reason = rejectMeasuredKeywordSeedProposal(phrase, ctx);
+    if (reason) {
+      rejectedSeeds.push({ seed: phrase, reason });
+      continue;
+    }
+    seen.add(normalized);
+    acceptedSeeds.push(phrase);
+    if (acceptedSeeds.length >= MEASURED_LOOKUP_MAX_SEEDS) {
+      break;
+    }
+  }
+  return { acceptedSeeds, rejectedSeeds };
+}
+
+/**
+ * @param {unknown} parsed
+ */
+function readMeasuredKeywordSeedProposals(parsed) {
+  if (!parsed || typeof parsed !== 'object') {
+    return null;
+  }
+  const list = Array.isArray(parsed.seeds)
+    ? parsed.seeds
+    : Array.isArray(parsed.proposals)
+      ? parsed.proposals
+      : null;
+  if (!list) {
+    return null;
+  }
+  return list.map((entry) => String(entry ?? '').trim()).filter(Boolean);
+}
+
+/**
+ * @param {object | null | undefined} snapshot
+ * @param {object[]} pages
+ * @param {string} [businessName]
+ */
+async function buildMeasuredKeywordLookupSeedResult(snapshot, pages, businessName) {
+  const base = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot(snapshot);
+  if (!base?.ok) {
+    return base;
+  }
+  const candidate = expandMeasuredKeywordLookupSeeds({
+    offer: base.service,
+    place: base.place,
+    pages,
+    businessName,
+  });
+  const ctx = {
+    offer: base.service,
+    place: base.place,
+    pages,
+    businessName,
+  };
+  const titles = pages.map((page) => ({
+    url: String(page?.url ?? '').trim(),
+    title: String(page?.title ?? '').trim(),
+  }));
+
+  if (!isLlmEnabled()) {
+    return { ok: false, code: 'keyword_lookup_failed', reason: 'llm_disabled' };
+  }
+
+  let parsed;
+  try {
+    parsed = await completeJson({
+      system:
+        'Return strict JSON: { "seeds": string[] }. Propose 1 to 8 short Google Ads keyword seeds for the confirmed offer only. Seeds must be grounded in the offer and page titles. Use only candidate phrases when helpful. Do not include the city or business name. Do not invent services absent from the offer and titles.',
+      user: JSON.stringify({
+        offer: base.service,
+        pageTitles: titles,
+        candidatePhrases: candidate.sentSeeds,
+      }),
+    });
+  } catch (err) {
+    if (err instanceof LlmClientError) {
+      return { ok: false, code: 'keyword_lookup_failed', reason: err.code ?? 'llm_error' };
+    }
+    throw err;
+  }
+
+  const proposals = readMeasuredKeywordSeedProposals(parsed);
+  if (!proposals || proposals.length < 1) {
+    return { ok: false, code: 'keyword_lookup_failed', reason: 'unreadable_model_seeds' };
+  }
+
+  const { acceptedSeeds, rejectedSeeds } = gateMeasuredKeywordLookupSeedProposals(proposals, ctx);
+  if (acceptedSeeds.length < 1) {
+    return {
+      ok: false,
+      code: 'no_keywords',
+      ...base,
+      acceptedSeeds: [],
+      rejectedSeeds,
+      candidatePhrases: candidate.sentSeeds,
+    };
+  }
+
+  return {
+    ...base,
+    sentSeeds: acceptedSeeds,
+    acceptedSeeds,
+    rejectedSeeds,
+    candidatePhrases: candidate.sentSeeds,
+    services: [{ service: base.service, seed: acceptedSeeds[0] }],
   };
 }
 
@@ -403,6 +834,7 @@ const INTELLIGENCE_TEST_STEP_NAMES = Object.freeze([
   'verify_scrape_pages',
   'setup_call_confirmation',
   'derive_lookup_seeds',
+  'expand_short_seeds',
   'keyword_lookup',
   'save_plan_level',
   'generate_immutable_plan',
@@ -941,16 +1373,59 @@ async function executeIntelligenceTestRun(runId) {
         await succeed(step._id, {
           place: seedResult.place,
           language: seedResult.language,
-          seeds: seedResult.services,
+          service: seedResult.service,
+          primarySeed: seedResult.services?.[0]?.seed ?? null,
+          factVersion: seedResult.factVersion,
+        });
+        continue;
+      }
+
+      if (stepName === 'expand_short_seeds') {
+        const bc = await BusinessContext.findOne({ businessId })
+          .select('factVersions setupCallBoundScrapeRunId businessName +rawScrapeOutput')
+          .lean();
+        const confirmed = findSetupCallConfirmedFactVersion(bc);
+        if (!confirmed) {
+          await fail(ordinal, step._id, stepName, 'confirmation_missing');
+          return;
+        }
+        const pages = scrapePagesForBoundRun(bc?.rawScrapeOutput, bc?.setupCallBoundScrapeRunId);
+        const seedResult = buildExpandedKeywordLookupSeedResult(
+          confirmed,
+          pages,
+          bc?.businessName ?? input.businessName,
+        );
+        if (!seedResult?.ok) {
+          await fail(ordinal, step._id, stepName, seedResult?.code ?? 'seed_not_ready', seedResult ?? {});
+          return;
+        }
+        const candidates = expandMeasuredKeywordLookupSeeds({
+          offer: seedResult.service,
+          place: seedResult.place,
+          pages,
+          businessName: bc?.businessName ?? input.businessName,
+        });
+        await succeed(step._id, {
+          place: seedResult.place,
+          language: seedResult.language,
+          service: seedResult.service,
+          candidatePhrases: candidates.sentSeeds,
           factVersion: seedResult.factVersion,
         });
         continue;
       }
 
       if (stepName === 'keyword_lookup') {
-        const bc = await BusinessContext.findOne({ businessId }).select('factVersions').lean();
+        const bc = await BusinessContext.findOne({ businessId })
+          .select('factVersions setupCallBoundScrapeRunId businessName +rawScrapeOutput orderValueHint weeklyCapacity weeklyCapacityStatus')
+          .lean();
         const confirmed = findSetupCallConfirmedFactVersion(bc);
-        const seedResult = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot(confirmed);
+        const pages = scrapePagesForBoundRun(bc?.rawScrapeOutput, bc?.setupCallBoundScrapeRunId);
+        const seedResult = await buildMeasuredKeywordLookupSeedResult(
+          confirmed,
+          pages,
+          bc?.businessName ?? input.businessName,
+        );
         const ctxBc = await BusinessContext.findOne({ businessId })
           .select('intelligenceTestAdsConnectionContext')
           .lean();
@@ -976,6 +1451,21 @@ async function executeIntelligenceTestRun(runId) {
             await fail(ordinal, step._id, stepName, 'keyword_lookup_failed', lookup ?? {});
             return;
           }
+          if (code === 'no_keywords') {
+            lookupRefusalCode = 'no_keywords';
+            await IntelligenceTestRun.updateOne(
+              { _id: runId },
+              { $set: { lookupOutcome: 'refused', lookupRefusalCode: 'no_keywords' } }
+            );
+            await succeed(step._id, {
+              code: 'no_keywords',
+              acceptedSeeds: seedResult.acceptedSeeds ?? [],
+              rejectedSeeds: seedResult.rejectedSeeds ?? lookup.rejectedSeeds ?? [],
+              place: seedResult.place,
+              factVersion: seedResult.factVersion,
+            });
+            continue;
+          }
           await fail(ordinal, step._id, stepName, code, lookup ?? {});
           return;
         }
@@ -985,14 +1475,42 @@ async function executeIntelligenceTestRun(runId) {
         }
         lookupSucceeded = true;
         await IntelligenceTestRun.updateOne({ _id: runId }, { $set: { lookupOutcome: 'succeeded' } });
+        const weeklyCapacity =
+          confirmed?.fields?.weeklyCapacity ?? bc?.weeklyCapacity ?? input.weeklyCapacity ?? null;
+        const weeklyCapacityStatus =
+          confirmed?.fields?.weeklyCapacityStatus ?? bc?.weeklyCapacityStatus ?? null;
+        const keptMonthlySearches = lookup.keywordLookup.keptMonthlySearches ?? null;
+        const clicksPerBookedJob = confirmed?.fields?.clicksPerBookedJob ?? null;
+        let cityCapacityNote = null;
+        const capacityNumber = Number(String(weeklyCapacity ?? '').trim());
+        if (
+          weeklyCapacityStatus === 'known' &&
+          Number.isFinite(capacityNumber) &&
+          Number.isFinite(keptMonthlySearches) &&
+          keptMonthlySearches < capacityNumber * 4
+        ) {
+          cityCapacityNote =
+            'This city cannot fill the weekly capacity you gave; a second city needs its own lookup.';
+        }
         await succeed(step._id, {
+          place: lookup.keywordLookup.place ?? lookup.place ?? seedResult.place,
           accountCustomerId: lookup.keywordLookup.accountCustomerId,
           accountCurrencyCode: lookup.keywordLookup.accountCurrencyCode,
           geoTargetResourceName: lookup.geoTargetResourceName,
           languageResourceName: lookup.languageResourceName,
+          acceptedSeeds: seedResult.acceptedSeeds ?? lookup.keywordLookup.sentSeeds,
+          rejectedSeeds: seedResult.rejectedSeeds ?? [],
           sentSeeds: lookup.keywordLookup.sentSeeds,
           phrases: lookup.keywordLookup.phrases,
+          kept: lookup.keywordLookup.kept,
+          negatives: lookup.keywordLookup.negatives,
+          flagged: lookup.keywordLookup.flagged,
+          budgetMedian: lookup.keywordLookup.budgetMedian,
           serviceMedians: lookup.keywordLookup.serviceMedians,
+          keptMonthlySearches,
+          weeklyCapacity: weeklyCapacityStatus === 'known' ? weeklyCapacity : null,
+          cityCapacityNote,
+          clicksPerBookedJob,
           flags: lookup.keywordLookup.flags,
         });
         continue;
@@ -1008,6 +1526,14 @@ async function executeIntelligenceTestRun(runId) {
           continue;
         }
         if (!lookupSucceeded) {
+          if (lookupRefusalCode === 'no_keywords') {
+            await completeIntelligenceTestStep(step._id, {
+              status: 'skipped',
+              code: 'no_keywords',
+              result: { skipped: true, reason: 'no_keywords' },
+            });
+            continue;
+          }
           await fail(ordinal, step._id, stepName, 'plan_level_not_saved');
           return;
         }
@@ -1085,6 +1611,11 @@ module.exports = {
   buildFactFieldsSnapshot,
   snapshotFromBusinessContextDoc,
   deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot,
+  expandMeasuredKeywordLookupSeeds,
+  buildExpandedKeywordLookupSeedResult,
+  buildMeasuredKeywordLookupSeedResult,
+  gateMeasuredKeywordLookupSeedProposals,
+  buildKeywordLookupSentSeed,
   findSetupCallConfirmedFactVersion,
   scrapePagesForBoundRun,
   hashMarketingAiPlanFrozenInputs,

@@ -17,6 +17,9 @@ const CORE_MODEL_NAMES = Object.freeze([
   'IntegrationArtifact',
   'AuditReport',
   'CampaignPlan',
+  'MarketingAiPlan',
+  'MarketingAiPlanBuild',
+  'MarketingAiPlanProviderId',
 ]);
 
 /** Tenant-scoped collections — every document must carry businessId. */
@@ -30,6 +33,9 @@ const TENANT_SCOPED_MODELS = Object.freeze([
   'IntegrationArtifact',
   'AuditReport',
   'CampaignPlan',
+  'MarketingAiPlan',
+  'MarketingAiPlanBuild',
+  'MarketingAiPlanProviderId',
   'ScrapeRun',
 ]);
 
@@ -64,7 +70,7 @@ describe('foundation — models, enums, tenant isolation', () => {
   });
 
   it('centralizes provider and workflow enums', () => {
-    expect(enums.PROVIDERS).toEqual(['gbp', 'gtm', 'google_ads']);
+    expect(enums.PROVIDERS).toEqual(['gbp', 'gtm', 'google_ads', 'meta']);
     expect(enums.CONNECTION_HEALTH).toContain('provisioning_required');
     expect(enums.SETUP_RUN_STATUS).toContain('RUNNING');
     expect(enums.SETUP_RUN_STATUS).toContain('SUCCEEDED');

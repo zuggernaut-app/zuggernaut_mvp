@@ -84,7 +84,7 @@ const RSA_DESCRIPTION_MAX_CHARS = 90;
 
 const DEFAULT_NETWORK_SETTINGS = Object.freeze({
   targetGoogleSearch: true,
-  targetSearchNetwork: true,
+  targetSearchNetwork: false,
   targetContentNetwork: false,
 });
 

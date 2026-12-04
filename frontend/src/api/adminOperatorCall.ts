@@ -8,6 +8,23 @@ export type OperatorListStatus =
   | 'awaiting_test_lead'
   | 'finished'
 
+export type WeeklyCapacityStatus = 'known' | 'not_sure'
+
+export type NextBuyerStep = 'call_back' | 'quote' | 'visit' | 'booking' | 'not_sure'
+
+export type OperatorCallBusinessAnswersPayload = {
+  services?: FormDataEntryValue | string | string[]
+  serviceAreas?: FormDataEntryValue | string | string[]
+  whoBuysToday?: FormDataEntryValue | string
+  howBuyersContact?: FormDataEntryValue | string
+  businessHours?: FormDataEntryValue | string
+  orderValueHint?: FormDataEntryValue | string
+  orderValueUnknown?: boolean
+  weeklyCapacity?: FormDataEntryValue | string | number
+  weeklyCapacityNotSure?: boolean
+  nextBuyerStep?: FormDataEntryValue | NextBuyerStep | string
+}
+
 export type OperatorCallContext = {
   businessId: string
   userId: string
@@ -44,6 +61,13 @@ export type OperatorCallContext = {
   contactMethods: unknown
   businessHours: string
   typicalOrderValue: number | null
+  weeklyCapacity: number | null
+  weeklyCapacityStatus: WeeklyCapacityStatus | null
+  nextBuyerStep: NextBuyerStep | null
+  marketingPlanOperatorOutcomes?: Record<
+    string,
+    { planId: string; reason: string; code: string; recordedAt: string }
+  >
 }
 
 export async function adminGetOperatorCallContext(
@@ -73,7 +97,7 @@ export const adminOperatorCallApi = {
     patchOperatorCall(businessId, 'before-page-source', body),
   callAccountSettings: (businessId: string, body: Record<string, unknown>) =>
     patchOperatorCall(businessId, 'call/account-settings', body),
-  callBusinessAnswers: (businessId: string, body: Record<string, unknown>) =>
+  callBusinessAnswers: (businessId: string, body: OperatorCallBusinessAnswersPayload) =>
     patchOperatorCall(businessId, 'call/business-answers', body),
   callWebsite: (businessId: string, body: Record<string, unknown>) =>
     patchOperatorCall(businessId, 'call/website', body),

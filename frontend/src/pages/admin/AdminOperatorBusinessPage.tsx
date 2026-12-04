@@ -226,6 +226,20 @@ export function AdminOperatorBusinessPage(): ReactElement {
             </nav>
           ) : null}
 
+          {context.marketingPlanOperatorOutcomes &&
+          Object.keys(context.marketingPlanOperatorOutcomes).length > 0 ? (
+            <section className="alert alert-info" style={{ marginBottom: '1rem' }}>
+              <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Marketing plan operator outcomes</h2>
+              <ul style={{ margin: 0, paddingLeft: '1.25rem' }}>
+                {Object.values(context.marketingPlanOperatorOutcomes).map((row) => (
+                  <li key={`${row.planId}-${row.reason}`}>
+                    <strong>{row.code}</strong> ({row.reason}) — plan {row.planId.slice(-8)}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
           {context.operatorListStatus === 'needs_operator_follow_up' ? (
             <section>
               <h2>Clear needs operator follow-up</h2>
@@ -480,15 +494,23 @@ export function AdminOperatorBusinessPage(): ReactElement {
                   onSubmit={(e: FormEvent<HTMLFormElement>) => {
                     e.preventDefault()
                     const fd = new FormData(e.currentTarget)
+                    const weeklyCapacityNotSure = fd.get('weeklyCapacityNotSure') === 'on'
+                    const weeklyCapacityRaw = fd.get('weeklyCapacity')
                     void saveAndRefresh(() =>
                       adminOperatorCallApi.callBusinessAnswers(businessId, {
-                        services: fd.get('services'),
-                        serviceAreas: fd.get('serviceAreas'),
-                        whoBuysToday: fd.get('whoBuysToday'),
-                        howBuyersContact: fd.get('howBuyersContact'),
-                        businessHours: fd.get('businessHours'),
-                        orderValueHint: fd.get('orderValueHint'),
+                        services: fd.get('services') ?? undefined,
+                        serviceAreas: fd.get('serviceAreas') ?? undefined,
+                        whoBuysToday: fd.get('whoBuysToday') ?? undefined,
+                        howBuyersContact: fd.get('howBuyersContact') ?? undefined,
+                        businessHours: fd.get('businessHours') ?? undefined,
+                        orderValueHint: fd.get('orderValueHint') ?? undefined,
                         orderValueUnknown: fd.get('orderValueUnknown') === 'on',
+                        ...(weeklyCapacityNotSure
+                          ? { weeklyCapacityNotSure: true }
+                          : weeklyCapacityRaw != null && String(weeklyCapacityRaw).trim() !== ''
+                            ? { weeklyCapacity: weeklyCapacityRaw }
+                            : {}),
+                        nextBuyerStep: fd.get('nextBuyerStep') ?? undefined,
                       }),
                     )
                   }}
@@ -507,6 +529,37 @@ export function AdminOperatorBusinessPage(): ReactElement {
                   <label>
                     Business hours
                     <input name="businessHours" defaultValue={context.businessHours} />
+                  </label>
+                  <label>
+                    Weekly new-customer capacity (whole number)
+                    <input
+                      name="weeklyCapacity"
+                      inputMode="numeric"
+                      defaultValue={
+                        context.weeklyCapacityStatus === 'known' && context.weeklyCapacity != null
+                          ? String(context.weeklyCapacity)
+                          : ''
+                      }
+                    />
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      name="weeklyCapacityNotSure"
+                      defaultChecked={context.weeklyCapacityStatus === 'not_sure'}
+                    />{' '}
+                    Weekly capacity not sure
+                  </label>
+                  <label>
+                    Usual next buyer step
+                    <select name="nextBuyerStep" defaultValue={context.nextBuyerStep ?? ''}>
+                      <option value="">Select next step</option>
+                      <option value="call_back">Call back</option>
+                      <option value="quote">Quote</option>
+                      <option value="visit">Visit</option>
+                      <option value="booking">Booking</option>
+                      <option value="not_sure">Not sure</option>
+                    </select>
                   </label>
                   <label>
                     Order value (number)

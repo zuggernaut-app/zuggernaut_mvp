@@ -34,6 +34,17 @@ const IntegrationArtifact = mongoose.model('IntegrationArtifact');
 const BusinessContext = mongoose.model('BusinessContext');
 const { trackingTestPassedForRun } = require('./businessSetupTrackingTestService');
 const { ensureSlotBuiltFromLatestFacts } = require('./leadCampaignFactRebuildService');
+const {
+  generateImmutableMarketingAiPlan,
+  latestMarketingAiPlanForBusiness,
+} = require('./leadCampaignRegenerationService');
+const {
+  ensureMarketingAiPlanFreshForRead,
+  getMarketingAiPlanStartGate,
+  getMarketingAiPlanBuildView,
+  evaluateMarketingAiPlanStartGateProposals,
+  AdsProviderPreconditionError,
+} = require('./adsAutoCampaignService');
 const logger = createLogger({ name: 'leadCampaignManagementService' });
 
 /**
@@ -168,7 +179,7 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
   const bc = await BusinessContext.findOne({ businessId }).select('orderValueHint').lean();
   const orderValueCap = parseOrderValueCapFromHint(bc?.orderValueHint);
   const recommendedBudgetLabel = orderValueCap != null ? String(orderValueCap) : null;
-  const recommendedBudgetMicros = floor;
+  let recommendedBudgetMicros = floor;
   await refreshTrackingStatusForBusiness(businessId);
   const set = await getLeadCampaignSet(businessId);
   const subscriptionStatus = await getSubscriptionStatusForBusinessOwner(businessId);
@@ -217,17 +228,185 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
 
   const gbpSkippedAt = set?.gbpSkippedAt ?? null;
 
+  let marketingAiPlan = null;
+  let marketingPlanCustomerBlocked = null;
+  let marketingAiPlanStartGate = null;
+  let marketingAiPlanStartGateAvailable = false;
+  let marketingAiPlanBuild = null;
+  const MARKETING_PLAN_WORKING_ON_IT_STATUSES = new Set([
+    'refused',
+    'ready',
+    'accepted',
+    'sent_back',
+    'stale',
+    'internal_review',
+  ]);
+  const latestPlan = await latestMarketingAiPlanForBusiness(businessId);
+  if (latestPlan?._id) {
+    const fresh = await ensureMarketingAiPlanFreshForRead(businessId, latestPlan._id);
+    marketingAiPlan = fresh.plan;
+    if (
+      marketingAiPlan?.status === 'refused' &&
+      Array.isArray(marketingAiPlan.blockers) &&
+      marketingAiPlan.blockers.some((row) => row?.owner === 'operator')
+    ) {
+      marketingPlanCustomerBlocked = resolveBlockedState('operator_review_pending');
+      if (marketingPlanCustomerBlocked) {
+        marketingPlanCustomerBlocked = {
+          ...marketingPlanCustomerBlocked,
+          customerMessage: 'working_on_it',
+        };
+      }
+    }
+    const bcOutcomes = await BusinessContext.findOne({ businessId })
+      .select('marketingPlanOperatorOutcomes')
+      .lean();
+    const hasReconfirmation = Object.values(bcOutcomes?.marketingPlanOperatorOutcomes ?? {}).some(
+      (row) => row?.code === 'reconfirmation_required',
+    );
+    if (hasReconfirmation) {
+      marketingPlanCustomerBlocked = resolveBlockedState('operator_review_pending');
+      if (marketingPlanCustomerBlocked) {
+        marketingPlanCustomerBlocked = {
+          ...marketingPlanCustomerBlocked,
+          customerMessage: 'working_on_it',
+        };
+      }
+    }
+    if (
+      marketingAiPlan?.status &&
+      MARKETING_PLAN_WORKING_ON_IT_STATUSES.has(marketingAiPlan.status)
+    ) {
+      marketingPlanCustomerBlocked = resolveBlockedState('operator_review_pending');
+      if (marketingPlanCustomerBlocked) {
+        marketingPlanCustomerBlocked = {
+          ...marketingPlanCustomerBlocked,
+          customerMessage: 'working_on_it',
+        };
+      }
+    }
+    if (latestPlan?._id) {
+      marketingAiPlanBuild = await getMarketingAiPlanBuildView(businessId, latestPlan._id);
+      const gateResolved = await getMarketingAiPlanStartGate(businessId);
+      marketingAiPlanStartGate = gateResolved.startGate ?? null;
+      marketingAiPlanStartGateAvailable = gateResolved.available === true;
+      if (gateResolved.workingOnIt && !marketingPlanCustomerBlocked) {
+        marketingPlanCustomerBlocked = resolveBlockedState('operator_review_pending');
+        if (marketingPlanCustomerBlocked) {
+          marketingPlanCustomerBlocked = {
+            ...marketingPlanCustomerBlocked,
+            customerMessage: 'working_on_it',
+          };
+        }
+      }
+    }
+    if (fresh.stopped) {
+      const storedCurrency = marketingAiPlan?.accountCurrencyCode ?? currency;
+      return {
+        businessId: businessId.toString(),
+        currency: storedCurrency,
+        budgetFloorMicros: floor,
+        budgetCeilingMicros: ceiling,
+        recommendedBudgetLabel,
+        recommendedBudgetMicros:
+          fresh.plan?.recommended?.recommendationMicros ?? recommendedBudgetMicros,
+        subscriptionActive: subscriptionStatus.active,
+        gbpSkippedAt: gbpSkippedAt ? gbpSkippedAt.toISOString() : null,
+        marketingAiPlan,
+        marketingPlanCustomerBlocked,
+        marketingAiPlanBuild: marketingAiPlanBuild?.build ?? null,
+        marketingAiPlanStartGate,
+        marketingAiPlanStartGateAvailable: false,
+        stale: true,
+        slots,
+      };
+    }
+    const recMicros = fresh.plan?.recommended?.recommendationMicros;
+    if (Number.isFinite(recMicros)) {
+      recommendedBudgetMicros = recMicros;
+    }
+  } else {
+    await generateImmutableMarketingAiPlan(businessId);
+    marketingAiPlan = await latestMarketingAiPlanForBusiness(businessId);
+  }
+
+  if (marketingAiPlan?._id) {
+    marketingAiPlanBuild = await getMarketingAiPlanBuildView(businessId, marketingAiPlan._id);
+    if (
+      marketingAiPlan?.status &&
+      MARKETING_PLAN_WORKING_ON_IT_STATUSES.has(marketingAiPlan.status)
+    ) {
+      marketingPlanCustomerBlocked = resolveBlockedState('operator_review_pending');
+      if (marketingPlanCustomerBlocked) {
+        marketingPlanCustomerBlocked = {
+          ...marketingPlanCustomerBlocked,
+          customerMessage: 'working_on_it',
+        };
+      }
+    }
+    const gateResolved = await getMarketingAiPlanStartGate(businessId);
+    marketingAiPlanStartGate = gateResolved.startGate ?? null;
+    marketingAiPlanStartGateAvailable = gateResolved.available === true;
+    if (gateResolved.workingOnIt && !marketingPlanCustomerBlocked) {
+      marketingPlanCustomerBlocked = resolveBlockedState('operator_review_pending');
+      if (marketingPlanCustomerBlocked) {
+        marketingPlanCustomerBlocked = {
+          ...marketingPlanCustomerBlocked,
+          customerMessage: 'working_on_it',
+        };
+      }
+    }
+  }
+
+  const storedCurrency = marketingAiPlan?.accountCurrencyCode ?? currency;
+
   return {
     businessId: businessId.toString(),
-    currency,
+    currency: storedCurrency,
     budgetFloorMicros: floor,
     budgetCeilingMicros: ceiling,
     recommendedBudgetLabel,
     recommendedBudgetMicros,
     subscriptionActive: subscriptionStatus.active,
     gbpSkippedAt: gbpSkippedAt ? gbpSkippedAt.toISOString() : null,
+    marketingAiPlan,
+    marketingPlanCustomerBlocked,
+    marketingAiPlanBuild: marketingAiPlanBuild?.build ?? null,
+    marketingAiPlanStartGate,
+    marketingAiPlanStartGateAvailable,
     slots,
   };
+}
+
+/**
+ * @param {string} userId
+ * @param {string} businessIdRaw
+ * @param {string} planIdRaw
+ * @param {Record<string, number>} proposedBudgetMicrosBySlot
+ */
+async function evaluateLeadCampaignStartGate(userId, businessIdRaw, planIdRaw, proposedBudgetMicrosBySlot) {
+  const businessId = await assertCampaignAccess(userId, businessIdRaw);
+  if (!planIdRaw || !mongoose.Types.ObjectId.isValid(planIdRaw)) {
+    throw new AdsCampaignManagementError('planId is required and must be valid.', 'validation_error');
+  }
+  const normalized = {};
+  for (const slot of LEAD_CAMPAIGN_SLOTS) {
+    if (proposedBudgetMicrosBySlot && Object.prototype.hasOwnProperty.call(proposedBudgetMicrosBySlot, slot)) {
+      normalized[slot] = Number(proposedBudgetMicrosBySlot[slot]);
+    }
+  }
+  try {
+    return await evaluateMarketingAiPlanStartGateProposals(
+      businessId,
+      planIdRaw,
+      normalized
+    );
+  } catch (err) {
+    if (err instanceof AdsProviderPreconditionError && err.code === 'start_gate_unavailable') {
+      throw new AdsCampaignManagementError(err.message, 'start_gate_unavailable');
+    }
+    throw err;
+  }
 }
 
 /**
@@ -559,6 +738,7 @@ async function reconcilePendingEnablesForBusiness(businessId) {
 module.exports = {
   assertCampaignAccess,
   getLeadCampaignDashboard,
+  evaluateLeadCampaignStartGate,
   enableCampaignSlotForBusiness,
   pauseCampaignSlotForBusiness,
   updateBudgetSlotForBusiness,

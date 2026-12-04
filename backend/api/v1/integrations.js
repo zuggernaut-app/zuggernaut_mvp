@@ -63,6 +63,7 @@ const {
 } = require('../../services/billing/subscriptionGate');
 const {
   getLeadCampaignDashboard,
+  evaluateLeadCampaignStartGate,
   enableCampaignSlotForBusiness,
   pauseCampaignSlotForBusiness,
   updateBudgetSlotForBusiness,
@@ -625,6 +626,7 @@ function mapManagementRouteError(err, res) {
       validation_error: 400,
       ADS_CAMPAIGN_BUDGET_TOO_LOW: 400,
       ADS_CAMPAIGN_BUDGET_MAX_EXCEEDED: 400,
+      start_gate_unavailable: 409,
       ADS_CAMPAIGN_NOT_FOUND: 404,
       ADS_CAMPAIGN_BUDGET_NOT_FOUND: 404,
       ADS_CAMPAIGN_BUSINESS_NOT_FOUND: 404,
@@ -708,6 +710,29 @@ router.get('/google_ads/lead-campaigns', requireAuth, async (req, res, next) => 
     const bidRaw = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
     const dashboard = await getLeadCampaignDashboard(req.user.id, bidRaw);
     return res.status(200).json(dashboard);
+  } catch (err) {
+    const mapped = mapManagementRouteError(err, res);
+    if (mapped) return mapped;
+    next(err);
+  }
+});
+
+router.post('/google_ads/lead-campaigns/start-gate/evaluate', requireAuth, async (req, res, next) => {
+  try {
+    const bidRaw = typeof req.body?.businessId === 'string' ? req.body.businessId.trim() : '';
+    const planId = typeof req.body?.planId === 'string' ? req.body.planId.trim() : '';
+    const proposed =
+    req.body?.proposedBudgetMicrosBySlot && typeof req.body.proposedBudgetMicrosBySlot === 'object'
+      ? req.body.proposedBudgetMicrosBySlot
+      : {};
+    if (!bidRaw) {
+      return res.status(400).json({ error: 'validation_error', message: 'businessId is required' });
+    }
+    if (!planId) {
+      return res.status(400).json({ error: 'validation_error', message: 'planId is required' });
+    }
+    const result = await evaluateLeadCampaignStartGate(req.user.id, bidRaw, planId, proposed);
+    return res.status(200).json(result);
   } catch (err) {
     const mapped = mapManagementRouteError(err, res);
     if (mapped) return mapped;

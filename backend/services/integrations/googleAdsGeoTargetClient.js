@@ -574,16 +574,20 @@ function buildMockKeywordIdeas(seedTexts) {
       keywordIdeaMetrics: {
         avgMonthlySearches: 120 - order,
         averageCpcMicros: 2_500_000,
+        lowTopOfPageBidMicros: 1_800_000,
         highTopOfPageBidMicros: 4_000_000,
+        competition: 'MEDIUM',
       },
     });
     ideas.push({
       text: `${seed} near me`,
       googleOrder: order++,
       keywordIdeaMetrics: {
-        avgMonthlySearches: 0,
-        averageCpcMicros: 0,
-        highTopOfPageBidMicros: 1_000_000,
+        avgMonthlySearches: 90,
+        averageCpcMicros: 2_000_000,
+        lowTopOfPageBidMicros: 1_500_000,
+        highTopOfPageBidMicros: 3_500_000,
+        competition: 'LOW',
       },
     });
   }

@@ -124,6 +124,9 @@ const MARKETING_AI_PLAN_SEND_BACK_ITEM_FIELDS = Object.freeze({
 /** Operator-owned lookup refusal codes persisted for plan generation. */
 const KEYWORD_LOOKUP_REFUSAL_CODES = Object.freeze(['no_place', 'no_language', 'no_ads_account']);
 
+/** Stored keyword lookup completions without this version are not reused. */
+const KEYWORD_LOOKUP_COMPLETION_VERSION = 'measured-v2';
+
 /** Strategy blockers from `product_strategy/product/ai-intelligence-layer.md`. */
 const MARKETING_AI_PLAN_BLOCKERS = Object.freeze([
   'no_offer',
@@ -137,6 +140,8 @@ const MARKETING_AI_PLAN_BLOCKERS = Object.freeze([
   'insufficient_headlines',
   'insufficient_descriptions',
   'no_keywords',
+  'insufficient_measured_keywords',
+  'order_value_missing',
   'budget_below_ceiling',
 ]);
 
@@ -146,7 +151,6 @@ const MARKETING_AI_PLAN_FLAGS = Object.freeze([
   'few_keywords',
   'alternative_budget_exceeds_ceiling',
   'alternative_keyword_overlap',
-  'order_value_missing',
   'capacity_missing',
   'next_step_missing',
   'call_downgraded_to_form',
@@ -271,6 +275,7 @@ module.exports = {
   SCRAPE_SUCCESS_STATUSES,
   MARKETING_AI_PLAN_STATUS,
   KEYWORD_LOOKUP_REFUSAL_CODES,
+  KEYWORD_LOOKUP_COMPLETION_VERSION,
   MARKETING_AI_PLAN_BLOCKERS,
   MARKETING_AI_PLAN_FLAGS,
   AI_INTELLIGENCE_LAYER_RULE_SOURCE,

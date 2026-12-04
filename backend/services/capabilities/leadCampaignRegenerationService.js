@@ -20,6 +20,7 @@ const {
   persistAdsArtifact,
   keywordLookupCacheEntryMatches,
   findStoredKeywordLookupCompletion,
+  parsePlainNumberOrderValue,
   validateKeywordLookupAdsAccount,
   normalizeKeywordPhraseText,
   buildAcceptedMarketingAiPlan,
@@ -39,6 +40,7 @@ const {
   MARKETING_AI_PLAN_READY_SEND_BACK_REASONS,
   MARKETING_AI_PLAN_INTERNAL_REVIEW_SEND_BACK_REASONS,
   KEYWORD_LOOKUP_REFUSAL_CODES,
+  KEYWORD_LOOKUP_COMPLETION_VERSION,
   RESTRICTED_OFFER_PATTERNS,
   OFF_INTENT_KEYWORD_PATTERNS,
   CALL_KEYWORD_MARKERS,
@@ -528,10 +530,17 @@ function microsToDisplay(micros, currency) {
  * @param {number | null} median
  * @param {string} currency
  */
-function recommendationAndLearningFromMedian(median, currency, floorMicros, ceilingMicros, orderValueCap) {
+function recommendationAndLearningFromMedian(
+  median,
+  currency,
+  floorMicros,
+  ceilingMicros,
+  orderValueCap,
+  capacityDailyCapMicros
+) {
   if (!Number.isFinite(median) || median <= 0) {
     return {
-      recommendationMicros: floorMicros,
+      recommendationMicros: null,
       learningMinimumMicros: null,
       flags: [],
     };
@@ -542,6 +551,9 @@ function recommendationAndLearningFromMedian(median, currency, floorMicros, ceil
     if (recommendationMicros > capMicros) {
       recommendationMicros = capMicros;
     }
+  }
+  if (Number.isFinite(capacityDailyCapMicros) && recommendationMicros > capacityDailyCapMicros) {
+    recommendationMicros = capacityDailyCapMicros;
   }
   let flags = [];
   if (recommendationMicros < floorMicros) {
@@ -693,6 +705,7 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     accountCurrencyCode: accountCtx.accountCurrencyCode ?? '',
     geoTargetResourceName: '',
     languageResourceName: '',
+    lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
   };
 
   let lookupKey = null;
@@ -844,7 +857,7 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     return { ok: true, plan: refused.toObject(), refusal: true };
   }
 
-  if (!lookup && !priorPlanId) {
+  if (!lookup && !priorPlanId && lookupRefusalCode !== 'no_keywords') {
     return { ok: false, code: 'plan_inputs_not_ready', persisted: false };
   }
 
@@ -859,9 +872,13 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     blockers.push({ code: 'restricted_category', owner: 'operator', message: 'Restricted category.' });
   }
 
-  const orderValueCap = Number.parseFloat(String(fields.orderValueHint ?? bc.orderValueHint ?? '').trim());
-  if (!Number.isFinite(orderValueCap)) {
-    flags.push('order_value_missing');
+  const orderValueCap = parsePlainNumberOrderValue(fields.orderValueHint ?? bc.orderValueHint);
+  if (orderValueCap === null) {
+    blockers.push({
+      code: 'order_value_missing',
+      owner: 'operator',
+      message: 'Order value is missing or not a plain number.',
+    });
   }
   if (fields.weeklyCapacityStatus === 'not_sure') {
     // answered; no flag
@@ -939,29 +956,70 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     flags.push('page_not_verified');
   }
 
-  /** @type {Array<{ text: string, source: object }>} */
+  /** @type {Array<{ text: string, source: object, maxCpcMicros?: number, high_bid_above_job_share?: boolean }>} */
   let keywords = [];
-  if (lookup?.phrases) {
-    keywords = lookup.phrases
-      .filter((row) => !isOffIntentKeyword(row.text))
-      .map((row) => ({
-        text: row.text,
-        source: lookupSourceRef(lookupKey, `phrase:${row.text}`),
-      }));
+  let planNegatives = Array.isArray(lookup?.negatives) ? [...lookup.negatives] : [];
+  const jobsNotTaken = Array.isArray(fields.jobsNotTaken) ? fields.jobsNotTaken : [];
+  for (const term of jobsNotTaken) {
+    const negative = String(term ?? '').trim();
+    if (negative && !planNegatives.includes(negative)) {
+      planNegatives.push(negative);
+    }
+  }
+  const keptRows = Array.isArray(lookup?.kept) ? lookup.kept : [];
+  const keptMonthlySearches =
+    Number.isFinite(Number(lookup?.keptMonthlySearches))
+      ? Number(lookup.keptMonthlySearches)
+      : keptRows.reduce(
+          (sum, row) => sum + (Number.isFinite(Number(row?.monthlySearches)) ? Number(row.monthlySearches) : 0),
+          0
+        );
+  const clicksPerBookedJob = parsePlainNumberOrderValue(fields.clicksPerBookedJob);
+  const weeklyCapacityPlain = parsePlainNumberOrderValue(fields.weeklyCapacity);
+  let cityCapacityNote = null;
+  if (
+    fields.weeklyCapacityStatus === 'known' &&
+    weeklyCapacityPlain !== null &&
+    keptMonthlySearches < weeklyCapacityPlain * 4
+  ) {
+    cityCapacityNote =
+      'This city cannot fill the weekly capacity you gave; reaching that volume needs a separate lookup in a second city.';
+  }
+  if (keptRows.length > 0) {
+    keywords = keptRows.map((row) => ({
+      text: row.text,
+      maxCpcMicros: row.maxCpcMicros,
+      ...(row.high_bid_above_job_share ? { high_bid_above_job_share: true } : {}),
+      source: lookupSourceRef(lookupKey, `kept:${row.text}`),
+    }));
+    if (keptRows.length < 3) {
+      blockers.push({
+        code: 'insufficient_measured_keywords',
+        owner: 'operator',
+        message: 'Fewer than three measured keywords were kept.',
+      });
+    }
     if (keywords.length < 5) {
       flags.push('few_keywords');
     }
-    if (lookup.flags?.keyword_research_unmeasured) {
-      flags.push('keyword_research_unmeasured');
-    }
-  } else if (selectedOffer && place) {
-    keywords = [
-      {
-        text: `${selectedOffer} ${place}`.slice(0, 80),
-        source: factSourceRef('services'),
-      },
-    ];
-    flags.push('keyword_research_unmeasured', 'few_keywords');
+  } else if (lookup?.phrases?.length) {
+    blockers.push({
+      code: 'insufficient_measured_keywords',
+      owner: 'operator',
+      message: 'No measured keywords were kept.',
+    });
+  } else if (lookupRefusalCode === 'no_keywords') {
+    blockers.push({
+      code: 'no_keywords',
+      owner: 'operator',
+      message: 'No keyword seed was accepted.',
+    });
+  } else {
+    blockers.push({
+      code: 'no_keywords',
+      owner: 'operator',
+      message: 'Keyword lookup produced no phrases.',
+    });
   }
 
   if (rewriteCorrections?.keywords && Array.isArray(rewriteCorrections.keywords)) {
@@ -1047,15 +1105,41 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     });
   }
 
-  const median = selectedOffer ? lookup?.serviceMedians?.[selectedOffer] ?? null : null;
+  const median = selectedOffer ? lookup?.serviceMedians?.[selectedOffer] ?? lookup?.budgetMedian ?? null : null;
+  let capacityDailyCapMicros = null;
+  if (
+    clicksPerBookedJob !== null &&
+    weeklyCapacityPlain !== null &&
+    fields.weeklyCapacityStatus === 'known' &&
+    Number.isFinite(median) &&
+    median > 0
+  ) {
+    capacityDailyCapMicros = Math.round(
+      ((weeklyCapacityPlain * clicksPerBookedJob * median) / 7) * MICROS_PER_UNIT
+    );
+  }
   const budget = recommendationAndLearningFromMedian(
     median,
     accountCtx.accountCurrencyCode,
     accountCtx.floorMicros,
     accountCtx.combinedCeilingMicros,
-    Number.isFinite(orderValueCap) ? orderValueCap : null,
+    orderValueCap,
+    capacityDailyCapMicros
   );
+  if (keptRows.some((row) => row.high_bid_above_job_share)) {
+    flags.push('high_bid_above_job_share');
+  }
   flags.push(...budget.flags);
+  if (
+    (!Number.isFinite(median) || median <= 0) &&
+    !blockers.some((b) => b.code === 'insufficient_measured_keywords')
+  ) {
+    blockers.push({
+      code: 'insufficient_measured_keywords',
+      owner: 'operator',
+      message: 'Budget median is missing from measured keywords.',
+    });
+  }
   if (
     Number.isFinite(budget.learningMinimumMicros) &&
     budget.learningMinimumMicros > accountCtx.combinedCeilingMicros
@@ -1080,7 +1164,7 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
     keywords,
     headlines,
     descriptions,
-    negatives: [],
+    negatives: planNegatives,
     geoTargetResourceName: lookup?.geoTargetResourceName ?? null,
     languageResourceName: lookup?.languageResourceName ?? null,
     createdBudgetMicros: accountCtx.floorMicros,
@@ -1092,6 +1176,10 @@ async function generateImmutableMarketingAiPlan(businessId, options = {}) {
       accountCtx.accountCurrencyCode,
     ),
     bidCapMicros: Number.isFinite(median) ? Math.round(median * MICROS_PER_UNIT) : null,
+    keptMonthlySearches: keptMonthlySearches > 0 ? keptMonthlySearches : null,
+    weeklyCapacity: weeklyCapacityPlain,
+    cityCapacityNote,
+    clicksPerBookedJob,
   };
 
   let alternative = null;

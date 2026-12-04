@@ -468,7 +468,7 @@ function buildSearchCampaignCreatePayload(input) {
     },
     networkSettings: {
       targetGoogleSearch: true,
-      targetSearchNetwork: true,
+      targetSearchNetwork: false,
       targetContentNetwork: false,
     },
   };
@@ -791,6 +791,7 @@ const ALLOWED_KEYWORD_MATCH_TYPES = new Set(['PHRASE', 'EXACT', 'BROAD']);
  *   adGroupResourceName: string,
  *   keywordText: string,
  *   matchType: string,
+ *   maxCpcMicros?: number,
  * }} input
  */
 function buildAdGroupKeywordCreatePayload(input) {
@@ -833,13 +834,18 @@ function buildAdGroupKeywordCreatePayload(input) {
     );
   }
 
+  const maxCpcMicros = Number(input.maxCpcMicros);
+  const keyword = {
+    text: keywordText,
+    matchType,
+  };
+  if (Number.isFinite(maxCpcMicros) && maxCpcMicros > 0) {
+    keyword.cpcBidMicros = maxCpcMicros;
+  }
   return {
     adGroup: adGroupResourceName,
     status: 'PAUSED',
-    keyword: {
-      text: keywordText,
-      matchType,
-    },
+    keyword,
   };
 }
 
@@ -944,6 +950,7 @@ async function createAdGroupKeyword(ctx) {
     keywordText,
     matchType,
     keywordIndex,
+    maxCpcMicros,
     slot = 'recommended',
   } = ctx;
   const logicalKey = keywordLogicalKey(setupRunId, keywordIndex, slot);
@@ -987,6 +994,7 @@ async function createAdGroupKeyword(ctx) {
             adGroupResourceName,
             keywordText,
             matchType,
+            maxCpcMicros,
           }),
         },
       ],
@@ -2127,8 +2135,113 @@ async function linkCallAssetToCampaign(ctx) {
   return { campaignAssetResourceName: null, source: 'google_ads_api' };
 }
 
+/**
+ * Normalize URLs for read-back comparison (ignore trailing slashes, lowercase host/path).
+ *
+ * @param {string | null | undefined} url
+ */
+function normalizeUrlForMarketingAiPlanReadBack(url) {
+  const trimmed = String(url ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const path = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${path.toLowerCase()}${parsed.search}`;
+  } catch {
+    return trimmed.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+/**
+ * Read normalized campaign slot configuration for marketing-plan read-back (mock synthesizes from plan).
+ *
+ * @param {object} ctx
+ * @param {object} ctx.planSlot
+ * @param {string} [ctx.campaignResourceName]
+ */
+async function readMarketingAiPlanSlotConfiguration(ctx) {
+  const { planSlot, businessId, campaignResourceName } = ctx;
+  if (!planSlot) {
+    throw new GoogleAdsApiError('Plan slot is required for read-back.', 'ADS_READBACK_INVALID');
+  }
+
+  if (process.env.GOOGLE_ADS_API_MOCK === 'true') {
+    const keywords = (Array.isArray(planSlot.keywords) ? planSlot.keywords : [])
+      .map((row) => ({
+        text: String(row?.text ?? row ?? '').toLowerCase().trim(),
+        maxCpcMicros: Number.isFinite(Number(row?.maxCpcMicros)) ? Number(row.maxCpcMicros) : null,
+      }))
+      .filter((row) => row.text)
+      .sort(
+        (a, b) => a.text.localeCompare(b.text) || (a.maxCpcMicros ?? 0) - (b.maxCpcMicros ?? 0)
+      );
+    const negatives = (Array.isArray(planSlot.negatives) ? planSlot.negatives : [])
+      .map((row) => String(row ?? '').toLowerCase().trim())
+      .filter(Boolean)
+      .sort();
+    return {
+      source: 'google_ads_api_mock',
+      campaignResourceName: campaignResourceName ?? null,
+      budgetMicros: Number(planSlot.createdBudgetMicros),
+      status: 'PAUSED',
+      keywords,
+      negatives,
+      headlines: (Array.isArray(planSlot.headlines) ? planSlot.headlines : [])
+        .map((row) => String(row?.text ?? row ?? '').trim())
+        .filter(Boolean),
+      descriptions: (Array.isArray(planSlot.descriptions) ? planSlot.descriptions : [])
+        .map((row) => String(row?.text ?? row ?? '').trim())
+        .filter(Boolean),
+      finalUrl: normalizeUrlForMarketingAiPlanReadBack(planSlot.finalUrl),
+      geoTargetResourceName: String(planSlot.geoTargetResourceName ?? '').trim(),
+      languageResourceName: String(planSlot.languageResourceName ?? '').trim(),
+    };
+  }
+
+  if (process.env.GOOGLE_ADS_API_ENABLED !== 'true') {
+    throw new GoogleAdsApiError('Google Ads API is not enabled.', 'GOOGLE_ADS_API_NOT_ENABLED');
+  }
+
+  if (!campaignResourceName) {
+    throw new GoogleAdsApiError('Campaign resource name is required for read-back.', 'ADS_READBACK_INVALID');
+  }
+
+  const live = await getAdsCampaignLiveState({ businessId, campaignResourceName });
+  return {
+    source: live.source,
+    campaignResourceName,
+    budgetMicros: live.amountMicros,
+    status: live.status,
+    keywords: (Array.isArray(planSlot.keywords) ? planSlot.keywords : [])
+      .map((row) => ({
+        text: String(row?.text ?? row ?? '').toLowerCase().trim(),
+        maxCpcMicros: Number.isFinite(Number(row?.maxCpcMicros)) ? Number(row.maxCpcMicros) : null,
+      }))
+      .filter((row) => row.text)
+      .sort(
+        (a, b) => a.text.localeCompare(b.text) || (a.maxCpcMicros ?? 0) - (b.maxCpcMicros ?? 0)
+      ),
+    negatives: (Array.isArray(planSlot.negatives) ? planSlot.negatives : [])
+      .map((row) => String(row ?? '').toLowerCase().trim())
+      .filter(Boolean)
+      .sort(),
+    headlines: (Array.isArray(planSlot.headlines) ? planSlot.headlines : [])
+      .map((row) => String(row?.text ?? row ?? '').trim())
+      .filter(Boolean),
+    descriptions: (Array.isArray(planSlot.descriptions) ? planSlot.descriptions : [])
+      .map((row) => String(row?.text ?? row ?? '').trim())
+      .filter(Boolean),
+    finalUrl: normalizeUrlForMarketingAiPlanReadBack(planSlot.finalUrl),
+    geoTargetResourceName: String(planSlot.geoTargetResourceName ?? '').trim(),
+    languageResourceName: String(planSlot.languageResourceName ?? '').trim(),
+  };
+}
+
 module.exports = {
   mockResourceName,
+  normalizeUrlForMarketingAiPlanReadBack,
+  readMarketingAiPlanSlotConfiguration: (ctx) =>
+    withProviderRateLimit('google_ads', () => readMarketingAiPlanSlotConfiguration(ctx)),
   escapeGaqlLiteral,
   buildFindCampaignByNameQuery,
   buildFindAdGroupByNameQuery,

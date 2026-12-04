@@ -37,6 +37,7 @@ const {
   FLOOR_DAILY_MICROS,
   PLAN_CEILING_DAILY_MICROS,
   KEYWORD_LOOKUP_REFUSAL_CODES,
+  KEYWORD_LOOKUP_COMPLETION_VERSION,
 } = require('../../constants/leadCampaign');
 const { marketingAiPlanFreshnessReasons } = require('./businessFactVersionService');
 const BusinessContext = mongoose.model('BusinessContext');
@@ -51,8 +52,30 @@ const { createLogger } = require('../../lib/observability/logger');
 const marketingAiPlanBuildLogger = createLogger({ name: 'marketingAiPlanBuild' });
 
 const SUPPORTED_KEYWORD_LOOKUP_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'INR', 'AUD', 'CAD']);
-const KEYWORD_LOOKUP_MAX_PER_GROUP = 20;
 const MICROS_PER_UNIT = 1_000_000;
+
+const KEYWORD_NEGATIVE_TERMS = Object.freeze([
+  'how to',
+  'diy',
+  'jobs',
+  'hiring',
+  'salary',
+  'training',
+  'courses',
+  'parts',
+  'wholesale',
+  'wikipedia',
+  'free',
+]);
+
+const KEYWORD_HIGH_INTENT_MARKERS = Object.freeze([
+  'near me',
+  'emergency',
+  '24 hour',
+  'repair',
+  'replacement',
+  'service',
+]);
 
 class AdsProviderPreconditionError extends Error {
   /**
@@ -667,21 +690,143 @@ function keywordLookupCacheEntryMatches(entry, cacheKey) {
     String(entry.accountCurrencyCode ?? '').toUpperCase() ===
       String(cacheKey.accountCurrencyCode ?? '').toUpperCase() &&
     String(entry.geoTargetResourceName ?? '') === String(cacheKey.geoTargetResourceName ?? '') &&
-    String(entry.languageResourceName ?? '') === String(cacheKey.languageResourceName ?? '')
+    String(entry.languageResourceName ?? '') === String(cacheKey.languageResourceName ?? '') &&
+    String(entry.lookupVersion ?? '') === String(cacheKey.lookupVersion ?? '')
   );
+}
+
+/**
+ * Plain numeric order value only (`1,500` is not valid).
+ *
+ * @param {unknown} raw
+ */
+function parsePlainNumberOrderValue(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) {
+    return null;
+  }
+  if (!/^\d+(\.\d+)?$/.test(text)) {
+    return null;
+  }
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * @param {string} word
+ * @param {string} stem
+ */
+function keywordPrefixStemMatch(word, stem) {
+  const s = String(stem ?? '').toLowerCase().trim();
+  const w = String(word ?? '').toLowerCase().trim();
+  if (!s || !w || s === 'service') {
+    return false;
+  }
+  return w.startsWith(s) || s.startsWith(w);
+}
+
+/**
+ * @param {string} normalizedPhrase
+ * @param {string} offer
+ * @param {string[]} sentSeeds
+ */
+function phraseHasOfferOrSeedStem(normalizedPhrase, offer, sentSeeds) {
+  const words = normalizedPhrase.split(/\s+/).filter(Boolean);
+  const offerStem = String(offer ?? '').toLowerCase().trim().split(/\s+/)[0] ?? '';
+  if (words.some((w) => keywordPrefixStemMatch(w, offerStem))) {
+    return true;
+  }
+  for (const seed of sentSeeds) {
+    const seedStem = normalizeKeywordPhraseText(seed).split(/\s+/)[0] ?? '';
+    if (seedStem && words.some((w) => keywordPrefixStemMatch(w, seedStem))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {string} normalizedPhrase
+ */
+function matchKeywordNegativeTerm(normalizedPhrase) {
+  if (/\bhow\s+to\b/.test(normalizedPhrase)) {
+    return 'how to';
+  }
+  for (const term of KEYWORD_NEGATIVE_TERMS) {
+    if (term === 'how to') {
+      continue;
+    }
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(^|\\s)${escaped}(\\s|$)`).test(normalizedPhrase)) {
+      return term;
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {string} normalizedPhrase
+ * @param {string[]} sentSeeds
+ * @param {string} normalizedOffer
+ * @param {boolean} offerIsSingleWord
+ */
+function isHighIntentKeywordPhrase(normalizedPhrase, sentSeeds, normalizedOffer, offerIsSingleWord) {
+  if (KEYWORD_HIGH_INTENT_MARKERS.some((marker) => normalizedPhrase.includes(marker))) {
+    return true;
+  }
+  for (const seed of sentSeeds) {
+    const normalizedSeed = normalizeKeywordPhraseText(seed);
+    if (normalizedSeed === normalizedPhrase) {
+      if (offerIsSingleWord && normalizedOffer === normalizedPhrase) {
+        return false;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {unknown} raw
+ */
+function normalizeKeywordCompetition(raw) {
+  const value = String(raw ?? '').toUpperCase();
+  if (value === 'LOW' || value === 'MEDIUM' || value === 'HIGH') {
+    return value;
+  }
+  return null;
 }
 
 /**
  * @param {object | undefined | null} stored
  * @param {object} cacheKey
  */
+function isNonReusableKeywordLookupCompletion(entry) {
+  if (!entry || entry.ok !== true) {
+    return true;
+  }
+  const version = String(entry.lookupVersion ?? '');
+  if (version === 'measured-v1' || version === '') {
+    return true;
+  }
+  const phrases = Array.isArray(entry.phrases) ? entry.phrases : [];
+  if (phrases.length === 1 && !Array.isArray(entry.kept)) {
+    return true;
+  }
+  return false;
+}
+
 function findStoredKeywordLookupCompletion(stored, cacheKey) {
   const rows = Array.isArray(stored)
     ? stored
     : stored && typeof stored === 'object'
       ? Object.values(stored)
       : [];
-  return rows.find((row) => keywordLookupCacheEntryMatches(row, cacheKey)) ?? null;
+  const row = rows.find((entry) => keywordLookupCacheEntryMatches(entry, cacheKey)) ?? null;
+  if (!row || isNonReusableKeywordLookupCompletion(row)) {
+    return null;
+  }
+  return row;
 }
 
 /**
@@ -787,23 +932,32 @@ async function validateKeywordLookupAdsAccount(businessId) {
 }
 
 /**
+ * Classify Keyword Planner ideas once (measured lookup).
+ *
  * @param {object[]} googleIdeas
- * @param {object[]} seededServices — { service, seed }
- * @param {string} placeText
+ * @param {string} offer
+ * @param {string[]} sentSeeds
+ * @param {number | null} orderValuePlain
  * @param {string} currencyCode
  */
-function buildKeywordLookupPayloadFromIdeas(googleIdeas, seededServices, placeText, currencyCode) {
-  const normalizedPlace = normalizeKeywordPhraseText(placeText);
-  const seedRows = (Array.isArray(seededServices) ? seededServices : [])
-    .map((row) => ({
-      service: String(row?.service ?? '').trim(),
-      seed: String(row?.seed ?? '').trim(),
-      normalizedSeed: normalizeKeywordPhraseText(row?.seed),
-    }))
-    .filter((row) => row.service && row.seed);
+function buildKeywordLookupPayloadFromIdeas(googleIdeas, offer, sentSeeds, orderValuePlain, currencyCode) {
+  const trimmedOffer = String(offer ?? '').trim();
+  const normalizedOffer = normalizeKeywordPhraseText(trimmedOffer);
+  const offerWords = normalizedOffer.split(/\s+/).filter(Boolean);
+  const offerIsSingleWord = offerWords.length === 1;
+  const seeds = Array.isArray(sentSeeds)
+    ? sentSeeds.map((t) => String(t ?? '').trim()).filter(Boolean)
+    : [];
 
   const seenNormalized = new Set();
-  const deduped = [];
+  /** @type {object[]} */
+  const phrases = [];
+  const negativeTerms = new Set();
+  /** @type {object[]} */
+  const kept = [];
+  /** @type {object[]} */
+  const flagged = [];
+
   for (const row of Array.isArray(googleIdeas) ? googleIdeas : []) {
     const text = String(row?.text ?? '').trim();
     if (!text) {
@@ -817,145 +971,122 @@ function buildKeywordLookupPayloadFromIdeas(googleIdeas, seededServices, placeTe
 
     const metrics = row.keywordIdeaMetrics ?? {};
     const searchesRaw = metrics.avgMonthlySearches;
-    const hasMeasuredSearches =
-      searchesRaw !== null && searchesRaw !== undefined && Number.isFinite(Number(searchesRaw));
-    const monthlySearches = hasMeasuredSearches ? Number(searchesRaw) : null;
+    const monthlySearches =
+      searchesRaw !== null && searchesRaw !== undefined && Number.isFinite(Number(searchesRaw))
+        ? Number(searchesRaw)
+        : null;
 
-    const averageCpc = microsToCurrencyAmount(metrics.averageCpcMicros);
-    const highTopOfPageBid = microsToCurrencyAmount(metrics.highTopOfPageBidMicros);
+    const averageCpcMicros = Number.isFinite(Number(metrics.averageCpcMicros))
+      ? Number(metrics.averageCpcMicros)
+      : null;
+    const lowTopOfPageBidMicros = Number.isFinite(Number(metrics.lowTopOfPageBidMicros))
+      ? Number(metrics.lowTopOfPageBidMicros)
+      : null;
+    const highTopOfPageBidMicros = Number.isFinite(Number(metrics.highTopOfPageBidMicros))
+      ? Number(metrics.highTopOfPageBidMicros)
+      : null;
 
-    let serviceTag = null;
-    for (const seedRow of seedRows) {
-      if (normalizedWholeWordContains(normalized, seedRow.normalizedSeed)) {
-        serviceTag = seedRow.service;
-        break;
-      }
-    }
+    const averageCpc =
+      averageCpcMicros !== null ? roundStoredCurrencyAmount(averageCpcMicros / MICROS_PER_UNIT, currencyCode) : null;
+    const lowTopOfPageBid =
+      lowTopOfPageBidMicros !== null
+        ? roundStoredCurrencyAmount(lowTopOfPageBidMicros / MICROS_PER_UNIT, currencyCode)
+        : null;
+    const highTopOfPageBid =
+      highTopOfPageBidMicros !== null
+        ? roundStoredCurrencyAmount(highTopOfPageBidMicros / MICROS_PER_UNIT, currencyCode)
+        : null;
 
-    deduped.push({
+    const phraseRow = {
       text,
-      normalized,
-      service: serviceTag,
       monthlySearches,
       averageCpc,
+      lowTopOfPageBid,
       highTopOfPageBid,
-      googleOrder: Number.isFinite(Number(row.googleOrder)) ? Number(row.googleOrder) : deduped.length,
-      fromGoogle: true,
-    });
-  }
+      lowTopOfPageBidMicros,
+      highTopOfPageBidMicros,
+      competition: normalizeKeywordCompetition(metrics.competition),
+    };
+    phrases.push(phraseRow);
 
-  const measured = deduped
-    .filter((row) => row.monthlySearches !== null)
-    .sort((a, b) => {
-      if (b.monthlySearches !== a.monthlySearches) {
-        return b.monthlySearches - a.monthlySearches;
-      }
-      return a.googleOrder - b.googleOrder;
-    });
-  const unmeasured = deduped
-    .filter((row) => row.monthlySearches === null)
-    .sort((a, b) => a.googleOrder - b.googleOrder);
-
-  const ranked = [...measured, ...unmeasured];
-
-  const byService = new Map(seedRows.map((row) => [row.service, []]));
-  const untagged = [];
-
-  for (const row of ranked) {
-    if (row.service && byService.has(row.service)) {
-      const bucket = byService.get(row.service);
-      if (bucket.length < KEYWORD_LOOKUP_MAX_PER_GROUP) {
-        bucket.push(row);
-      }
-    } else if (untagged.length < KEYWORD_LOOKUP_MAX_PER_GROUP) {
-      untagged.push(row);
+    const negativeTerm = matchKeywordNegativeTerm(normalized);
+    if (negativeTerm) {
+      negativeTerms.add(negativeTerm);
+      continue;
     }
-  }
 
-  const phrases = [];
-  for (const seedRow of seedRows) {
-    const bucket = byService.get(seedRow.service) ?? [];
-    if (bucket.length < 1) {
-      phrases.push({
-        text: seedRow.seed,
-        service: seedRow.service,
-        monthlySearches: null,
-        averageCpc: null,
-        highTopOfPageBid: null,
-        isFallbackSeed: true,
+    if (offerIsSingleWord && normalized === normalizedOffer) {
+      continue;
+    }
+
+    if (!phraseHasOfferOrSeedStem(normalized, trimmedOffer, seeds)) {
+      continue;
+    }
+
+    if (!isHighIntentKeywordPhrase(normalized, seeds, normalizedOffer, offerIsSingleWord)) {
+      continue;
+    }
+
+    if (
+      monthlySearches === null ||
+      lowTopOfPageBidMicros === null ||
+      highTopOfPageBidMicros === null
+    ) {
+      continue;
+    }
+
+    if (
+      orderValuePlain !== null &&
+      lowTopOfPageBidMicros / MICROS_PER_UNIT > orderValuePlain * 0.2
+    ) {
+      flagged.push({
+        text,
+        reason: 'low_bid_over_order_value_fraction',
+        lowTopOfPageBid,
+        orderValuePlain,
       });
       continue;
     }
-    for (const row of bucket) {
-      phrases.push({
-        text: row.text,
-        service: row.service,
-        monthlySearches: row.monthlySearches,
-        averageCpc:
-          row.averageCpc !== null && row.averageCpc !== undefined
-            ? roundStoredCurrencyAmount(row.averageCpc, currencyCode)
-            : null,
-        highTopOfPageBid:
-          row.highTopOfPageBid !== null && row.highTopOfPageBid !== undefined
-            ? roundStoredCurrencyAmount(row.highTopOfPageBid, currencyCode)
-            : null,
-        isFallbackSeed: false,
-      });
-    }
-  }
 
-  for (const row of untagged) {
-    phrases.push({
-      text: row.text,
-      service: null,
-      monthlySearches: row.monthlySearches,
-      averageCpc:
-        row.averageCpc !== null && row.averageCpc !== undefined
-          ? roundStoredCurrencyAmount(row.averageCpc, currencyCode)
-          : null,
-      highTopOfPageBid:
-        row.highTopOfPageBid !== null && row.highTopOfPageBid !== undefined
-          ? roundStoredCurrencyAmount(row.highTopOfPageBid, currencyCode)
-          : null,
-      isFallbackSeed: false,
+    const highBidAboveJobShare =
+      orderValuePlain !== null &&
+      highTopOfPageBidMicros / MICROS_PER_UNIT > orderValuePlain * 0.2;
+
+    kept.push({
+      text,
+      maxCpcMicros: lowTopOfPageBidMicros,
+      monthlySearches,
+      averageCpc,
+      lowTopOfPageBid,
+      highTopOfPageBid,
+      competition: phraseRow.competition,
+      ...(highBidAboveJobShare ? { high_bid_above_job_share: true } : {}),
     });
   }
 
-  const googleKeptCount = phrases.filter((row) => !row.isFallbackSeed).length;
-  const serviceMedians = {};
-  const fewKeywords = {};
+  const keptMonthlySearches = kept.reduce(
+    (sum, row) => sum + (Number.isFinite(row.monthlySearches) ? row.monthlySearches : 0),
+    0
+  );
 
-  for (const seedRow of seedRows) {
-    const servicePhrases = phrases.filter((row) => row.service === seedRow.service);
-    const countForFew = servicePhrases.length;
-    if (countForFew >= 1 && countForFew <= 4) {
-      fewKeywords[seedRow.service] = true;
-    }
-
-    const qualifyingCpcs = servicePhrases
-      .filter(
-        (row) =>
-          !row.isFallbackSeed &&
-          row.averageCpc !== null &&
-          row.averageCpc !== undefined &&
-          normalizedWholeWordContains(normalizeKeywordPhraseText(row.text), normalizedPlace)
-      )
-      .map((row) => row.averageCpc);
-
-    serviceMedians[seedRow.service] = medianCurrencyFromCosts(qualifyingCpcs, currencyCode);
-  }
-
-  const keywordResearchUnmeasured = seedRows.some((row) => serviceMedians[row.service] === null);
+  const highBids = kept
+    .map((row) => row.highTopOfPageBid)
+    .filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+  const budgetMedian = medianCurrencyFromCosts(highBids, currencyCode);
+  const serviceMedians =
+    trimmedOffer && budgetMedian !== null ? { [trimmedOffer]: budgetMedian } : {};
 
   return {
-    ok: googleKeptCount >= 1,
+    ok: phrases.length >= 1,
     phrases,
+    kept,
+    negatives: [...negativeTerms],
+    flagged,
+    budgetMedian,
     serviceMedians,
-    flags: {
-      ...(Object.keys(fewKeywords).length > 0 ? { few_keywords: fewKeywords } : {}),
-      ...(keywordResearchUnmeasured ? { keyword_research_unmeasured: true } : {}),
-    },
-    googleKeptCount,
+    keptCount: kept.length,
+    keptMonthlySearches,
+    googleIdeaCount: phrases.length,
   };
 }
 
@@ -1033,19 +1164,24 @@ async function completeKeywordLookupAfterPlaceResult(placeResult, resolveCtx) {
     accountCurrencyCode: account.accountCurrencyCode,
     geoTargetResourceName: String(placeResult.geoTargetResourceName).trim(),
     languageResourceName: String(placeResult.languageResourceName).trim(),
+    lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
   };
 
   const bc = await BusinessContext.findOne({ businessId: resolveCtx.businessId })
-    .select('keywordLookupCompletions')
+    .select('keywordLookupCompletions orderValueHint')
     .lean();
   const cached = findStoredKeywordLookupCompletion(bc?.keywordLookupCompletions, cacheKey);
   if (cached && cached.ok === true) {
     return { ...cached, fromCache: true };
   }
 
-  const sentSeeds = placeResult.services
-    .map((row) => String(row?.seed ?? '').trim())
-    .filter(Boolean);
+  const sentSeeds =
+    Array.isArray(placeResult.sentSeeds) && placeResult.sentSeeds.length > 0
+      ? placeResult.sentSeeds.map((t) => String(t ?? '').trim()).filter(Boolean)
+      : placeResult.services.map((row) => String(row?.seed ?? '').trim()).filter(Boolean);
+  const offer =
+    String(placeResult.service ?? '').trim() ||
+    String(placeResult.services?.[0]?.service ?? '').trim();
 
   const tokenBusinessId = account.tokenBusinessId ?? resolveCtx.tokenBusinessId ?? resolveCtx.businessId;
   const ideasResult = await googleAdsGeoTargetClient.generateKeywordPlannerIdeas({
@@ -1061,10 +1197,13 @@ async function completeKeywordLookupAfterPlaceResult(placeResult, resolveCtx) {
     return { ok: false, code: 'keyword_lookup_failed', ...ideasResult };
   }
 
+  const orderValuePlain = parsePlainNumberOrderValue(bc?.orderValueHint);
+
   const built = buildKeywordLookupPayloadFromIdeas(
     ideasResult.ideas,
-    placeResult.services,
-    placeResult.place,
+    offer,
+    sentSeeds,
+    orderValuePlain,
     account.accountCurrencyCode
   );
 
@@ -1083,12 +1222,19 @@ async function completeKeywordLookupAfterPlaceResult(placeResult, resolveCtx) {
     accountCurrencyCode: cacheKey.accountCurrencyCode,
     geoTargetResourceName: cacheKey.geoTargetResourceName,
     languageResourceName: cacheKey.languageResourceName,
+    lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
     place: String(placeResult.place).trim(),
     language: String(placeResult.language ?? '').trim(),
+    offer,
     sentSeeds,
     phrases: built.phrases,
+    kept: built.kept,
+    negatives: built.negatives,
+    flagged: built.flagged,
+    budgetMedian: built.budgetMedian,
     serviceMedians: built.serviceMedians,
-    flags: built.flags,
+    keptCount: built.keptCount,
+    keptMonthlySearches: built.keptMonthlySearches,
     ok: true,
     completedAt: new Date().toISOString(),
   };
@@ -1129,6 +1275,23 @@ async function persistKeywordLookupGeoRefusal(seedResult, resolveCtx, code) {
 }
 
 async function resolveKeywordLookupWithIdeas(seedResult, resolveCtx) {
+  if (seedResult?.code === 'keyword_lookup_failed') {
+    return seedResult;
+  }
+  if (seedResult?.code === 'no_keywords') {
+    if (Number.isFinite(seedResult?.factVersion)) {
+      const account = await validateKeywordLookupAdsAccount(resolveCtx.businessId);
+      await persistKeywordLookupRefusal(resolveCtx.businessId, {
+        factVersion: seedResult.factVersion,
+        accountCustomerId: account.ok ? account.customerId : '',
+        accountCurrencyCode: account.ok ? account.accountCurrencyCode : '',
+        geoTargetResourceName: '',
+        languageResourceName: '',
+        code: 'no_keywords',
+      });
+    }
+    return { ok: false, code: 'no_keywords', ...seedResult };
+  }
   const placeResult = await resolveKeywordLookupSeedResult(seedResult, resolveCtx);
   if (!placeResult || placeResult.ok !== true) {
     if (placeResult?.code) {
@@ -1182,6 +1345,7 @@ function buildProviderIntentFromMarketingAiPlanSlot(plan, slotName, businessName
       text: String(row?.text ?? row ?? '').trim(),
       matchType: 'PHRASE',
       index,
+      maxCpcMicros: Number.isFinite(Number(row?.maxCpcMicros)) ? Number(row.maxCpcMicros) : undefined,
     })),
     geoTargetConstant: String(slot.geoTargetResourceName ?? '').trim(),
     languageResourceName: String(slot.languageResourceName ?? '').trim(),
@@ -1198,9 +1362,12 @@ function expectedReadBackFromPlanSlot(planSlot) {
   return {
     budgetMicros: Number(planSlot.createdBudgetMicros),
     keywords: (Array.isArray(planSlot.keywords) ? planSlot.keywords : [])
-      .map((row) => normalizeKeywordPhraseText(row?.text ?? row))
-      .filter(Boolean)
-      .sort(),
+      .map((row) => ({
+        text: normalizeKeywordPhraseText(row?.text ?? row),
+        maxCpcMicros: Number.isFinite(Number(row?.maxCpcMicros)) ? Number(row.maxCpcMicros) : null,
+      }))
+      .filter((row) => row.text)
+      .sort((a, b) => a.text.localeCompare(b.text) || (a.maxCpcMicros ?? 0) - (b.maxCpcMicros ?? 0)),
     negatives: (Array.isArray(planSlot.negatives) ? planSlot.negatives : [])
       .map((row) => String(row ?? '').toLowerCase().trim())
       .filter(Boolean)
@@ -1634,6 +1801,7 @@ async function reconcileMarketingAiPlanSlot(ctx) {
       keywordText: keyword.text,
       matchType: keyword.matchType,
       keywordIndex: keyword.index,
+      maxCpcMicros: keyword.maxCpcMicros,
     });
     await upsertMarketingAiPlanProviderId(
       plan._id,
@@ -2306,14 +2474,14 @@ function computeIntelligenceTestObservabilityChecks(steps) {
   })();
 
   const answersStep = steps.find((s) => s.name === 'save_call_answers');
-  const orderValueMissing =
-    flags.includes('order_value_missing') ||
-    (answersStep?.result?.orderValueUnknown === true && flags.includes('order_value_missing'));
+  const orderValueMissingBlocker =
+    Array.isArray(planResult.blockers) &&
+    planResult.blockers.some((b) => b?.code === 'order_value_missing');
 
   return {
     missingMedianRecommendationEqualsFloor: Boolean(missingMedian),
     jobValueLoweredWithoutFlag: Boolean(loweredWithoutFlag),
-    orderValueMissingFlagPresent: Boolean(orderValueMissing),
+    orderValueMissingFlagPresent: Boolean(orderValueMissingBlocker),
   };
 }
 
@@ -2334,6 +2502,7 @@ module.exports = {
   isKeywordLookupPlaceResultEligible,
   keywordLookupCacheEntryMatches,
   findStoredKeywordLookupCompletion,
+  parsePlainNumberOrderValue,
   validateKeywordLookupAdsAccount,
   persistKeywordLookupRefusal,
   validateMarketingAiPlanBuildEntry,

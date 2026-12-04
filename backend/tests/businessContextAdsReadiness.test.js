@@ -1,6 +1,11 @@
 'use strict';
 
 const {
+  validateIntelligenceTestInput,
+  normalizeIntelligenceTestPhone,
+} = require('../services/capabilities/businessFactVersionService');
+
+const {
   validateBusinessContextAdsReadiness,
   validateBusinessContextAdsReadinessSync,
   buildMinimalAdsReadyBusinessContext,
@@ -224,5 +229,148 @@ describe('businessContextAdsReadinessService', () => {
     );
 
     await ScrapeRun.deleteMany({ businessId });
+  });
+});
+
+const {
+  deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot,
+} = require('../services/capabilities/businessFactVersionService');
+
+describe('deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot', () => {
+  it('derives place, language, fact version, and one seed per confirmed service', () => {
+    const result = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot({
+      version: 4,
+      fields: {
+        services: ['Plumbing repair', 'Drain cleaning'],
+        serviceAreas: ['  ', 'Austin'],
+        language: '  Spanish  ',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      place: 'Austin',
+      language: 'Spanish',
+      factVersion: 4,
+      services: [
+        { service: 'Plumbing repair', seed: 'Plumbing repair Austin' },
+        { service: 'Drain cleaning', seed: 'Drain cleaning Austin' },
+      ],
+    });
+  });
+
+  it('defaults language to English when the snapshot does not name one', () => {
+    const result = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot({
+      fields: {
+        services: ['Roofing'],
+        serviceAreas: ['Denver'],
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.language).toBe('English');
+    expect(result.factVersion).toBeNull();
+  });
+
+  it('skips empty services and is not ok when no seed remains', () => {
+    const result = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot({
+      fields: {
+        services: ['  ', ''],
+        serviceAreas: ['Portland'],
+      },
+    });
+
+    expect(result).toEqual({ ok: false });
+  });
+
+  it('is not ok when no non-empty service area remains', () => {
+    const result = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot({
+      fields: {
+        services: ['HVAC'],
+        serviceAreas: ['', '   '],
+      },
+    });
+
+    expect(result).toEqual({ ok: false });
+  });
+
+  it('omits place from the sent seed when the trimmed service already fills limits', () => {
+    const longService = 'abcdefghij '.repeat(8).trim();
+    const result = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot({
+      fields: {
+        services: [longService],
+        serviceAreas: ['Austin'],
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.services[0].service).toBe(longService);
+    expect(result.services[0].seed).toBe('abcdefghij '.repeat(7).trim());
+  });
+
+  it('skips a service whose first word exceeds 80 characters', () => {
+    const oversized = `${'x'.repeat(81)} installation`;
+    const result = deriveKeywordLookupSeedsFromSetupCallConfirmationSnapshot({
+      fields: {
+        services: [oversized, 'Valid service'],
+        serviceAreas: ['Chicago'],
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      place: 'Chicago',
+      language: 'English',
+      factVersion: null,
+      services: [{ service: 'Valid service', seed: 'Valid service Chicago' }],
+    });
+  });
+});
+
+describe('intelligence test input validation', () => {
+  it('normalizes Indian phone numbers to +91 E.164', () => {
+    expect(normalizeIntelligenceTestPhone('9876543210', 'IN')).toBe('+919876543210');
+  });
+
+  it('accepts not_sure job value and validates required english fields', () => {
+    const rejected = validateIntelligenceTestInput({ businessName: 'Acme' });
+    expect(rejected.ok).toBe(false);
+    const accepted = validateIntelligenceTestInput({
+      businessName: 'Acme Plumbing',
+      website: 'https://acme.example',
+      country: 'US',
+      offer: 'Emergency plumbing',
+      buyer: 'Homeowners',
+      serviceArea: 'Austin, TX',
+      buyerContactMethod: 'Phone',
+      nextBuyerStep: 'quote',
+      planLevel: 'starter',
+      jobValue: 'not_sure',
+      weeklyCapacity: '12',
+    });
+    expect(accepted.ok).toBe(true);
+    if (!accepted.ok) return;
+    expect(accepted.normalized.jobValue).toBe('not_sure');
+  });
+
+  it('accepts blank job value for missing order value flows', () => {
+    const accepted = validateIntelligenceTestInput({
+      businessName: 'Acme Plumbing',
+      website: 'https://acme.example',
+      country: 'US',
+      offer: 'Emergency plumbing',
+      buyer: 'Homeowners',
+      serviceArea: 'Austin, TX',
+      buyerContactMethod: 'Phone',
+      nextBuyerStep: 'quote',
+      planLevel: 'middle',
+      jobValue: '',
+      weeklyCapacity: '12',
+    });
+    expect(accepted.ok).toBe(true);
+    if (!accepted.ok) return;
+    expect(accepted.normalized.jobValue).toBe('');
   });
 });

@@ -10,6 +10,8 @@ const {
   resolveKeywordLookupWithIdeas,
   completeKeywordLookupAfterPlaceResult,
   buildKeywordLookupPayloadFromIdeas,
+  parsePlainNumberOrderValue,
+  findStoredKeywordLookupCompletion,
   normalizeKeywordPhraseText,
   isKeywordLookupPlaceResultEligible,
   keywordLookupCacheEntryMatches,
@@ -33,7 +35,16 @@ const {
   getIntelligenceTestRunDetail,
   executeIntelligenceTestRun,
 } = require('../services/capabilities/businessFactVersionService');
-const { PLAN_CEILING_DAILY_MICROS: CEILING } = require('../constants/leadCampaign');
+const {
+  PLAN_CEILING_DAILY_MICROS: CEILING,
+  KEYWORD_LOOKUP_COMPLETION_VERSION,
+} = require('../constants/leadCampaign');
+const {
+  expandMeasuredKeywordLookupSeeds,
+  buildKeywordLookupSentSeed,
+  gateMeasuredKeywordLookupSeedProposals,
+  buildMeasuredKeywordLookupSeedResult,
+} = require('../services/capabilities/businessFactVersionService');
 const { marketingAiPlanFreshnessReasons } = require('../services/capabilities/businessFactVersionService');
 const { mockResourceName } = require('../services/integrations/googleAdsCampaignClient');
 const { encryptToken } = require('../lib/crypto/tokenEncryption');
@@ -743,12 +754,11 @@ describe('adsAutoCampaignService', () => {
       place: 'Austin',
       language: 'English',
       factVersion: 3,
+      service: 'Plumbing repair',
       geoTargetResourceName: 'geoTargetConstants/2001',
       languageResourceName: 'languageConstants/1000',
-      services: [
-        { service: 'Plumbing repair', seed: 'Plumbing repair Austin' },
-        { service: 'Drain cleaning', seed: 'Drain cleaning Austin' },
-      ],
+      sentSeeds: ['plumbing repair', 'emergency plumbing repair', 'plumbing repair service'],
+      services: [{ service: 'Plumbing repair', seed: 'plumbing repair' }],
     };
 
     async function seedKeywordLookupBusiness(email) {
@@ -792,36 +802,150 @@ describe('adsAutoCampaignService', () => {
       );
     });
 
-    it('buildKeywordLookupPayloadFromIdeas ranks measured phrases before unmeasured', () => {
+    it('buildKeywordLookupPayloadFromIdeas classifies negatives, bare head, and kept phrases', () => {
       const built = buildKeywordLookupPayloadFromIdeas(
         [
-          { text: 'unmeasured idea', googleOrder: 0, keywordIdeaMetrics: {} },
-          { text: 'Plumbing repair Austin', googleOrder: 1, keywordIdeaMetrics: { avgMonthlySearches: 50 } },
+          {
+            text: 'water heater repair parts',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 40,
+              lowTopOfPageBidMicros: 2_000_000,
+              highTopOfPageBidMicros: 4_000_000,
+            },
+          },
+          {
+            text: 'plumber',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 100,
+              lowTopOfPageBidMicros: 1_000_000,
+              highTopOfPageBidMicros: 3_000_000,
+            },
+          },
+          {
+            text: 'plumbers near me',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 80,
+              lowTopOfPageBidMicros: 2_500_000,
+              highTopOfPageBidMicros: 5_000_000,
+            },
+          },
+          {
+            text: 'drain cleaning',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 60,
+              lowTopOfPageBidMicros: 1_500_000,
+              highTopOfPageBidMicros: 3_000_000,
+            },
+          },
         ],
-        placeResultBase.services,
-        'Austin',
+        'plumber',
+        ['plumber', 'drain cleaning'],
+        null,
         'USD'
       );
 
-      expect(built.ok).toBe(true);
-      const plumbing = built.phrases.filter((row) => row.service === 'Plumbing repair');
-      expect(plumbing[0].text).toBe('Plumbing repair Austin');
-      expect(plumbing[0].monthlySearches).toBe(50);
+      expect(built.negatives).toContain('parts');
+      expect(built.kept.map((row) => row.text)).toEqual(
+        expect.arrayContaining(['plumbers near me', 'drain cleaning'])
+      );
+      expect(built.kept.map((row) => row.text)).not.toContain('plumber');
+      expect(built.kept.map((row) => row.text)).not.toContain('water heater repair parts');
     });
 
-    it('buildKeywordLookupPayloadFromIdeas adds fallback seed and few_keywords flag', () => {
+    it('buildKeywordLookupPayloadFromIdeas drops high bid without low bid and flags order value', () => {
       const built = buildKeywordLookupPayloadFromIdeas(
-        [],
-        placeResultBase.services,
-        'Austin',
+        [
+          {
+            text: 'plumbing repair service',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 50,
+              highTopOfPageBidMicros: 4_000_000,
+            },
+          },
+          {
+            text: 'expensive plumbing repair',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 50,
+              lowTopOfPageBidMicros: 3_000_000,
+              highTopOfPageBidMicros: 5_000_000,
+            },
+          },
+        ],
+        'plumbing repair',
+        ['plumbing repair service'],
+        10,
         'USD'
       );
 
+      expect(built.kept.map((row) => row.text)).not.toContain('plumbing repair service');
+      expect(built.flagged.some((row) => row.text === 'expensive plumbing repair')).toBe(true);
+      expect(built.kept).toHaveLength(0);
+    });
+
+    it('buildKeywordLookupPayloadFromIdeas returns ok false when Google returns no idea texts', () => {
+      const built = buildKeywordLookupPayloadFromIdeas([], 'plumber', ['plumber'], null, 'USD');
       expect(built.ok).toBe(false);
-      expect(built.phrases).toHaveLength(2);
-      expect(built.phrases.every((row) => row.isFallbackSeed)).toBe(true);
-      expect(built.flags.few_keywords).toBeDefined();
-      expect(built.flags.keyword_research_unmeasured).toBe(true);
+      expect(built.phrases).toHaveLength(0);
+    });
+
+    it('parsePlainNumberOrderValue rejects comma-formatted values', () => {
+      expect(parsePlainNumberOrderValue('1500')).toBe(1500);
+      expect(parsePlainNumberOrderValue('1,500')).toBe(null);
+    });
+
+    it('expandMeasuredKeywordLookupSeeds omits place from seeds and uses titles not body', () => {
+      const expanded = expandMeasuredKeywordLookupSeeds({
+        offer: 'Plumbing repair',
+        place: 'Austin',
+        pages: [
+          { url: '/x', title: 'Emergency Plumbing Repair Austin', text: 'ignored body phrase' },
+        ],
+      });
+      expect(expanded.sentSeeds.join(' ').toLowerCase()).not.toContain('austin');
+      expect(expanded.sentSeeds.some((s) => /emergency plumbing repair/i.test(s))).toBe(true);
+    });
+
+    it('buildKeywordLookupSentSeed does not append the place', () => {
+      expect(buildKeywordLookupSentSeed('Drain cleaning', 'Austin')).toBe('Drain cleaning');
+    });
+
+    it('buildKeywordLookupPayloadFromIdeas median uses high bids without city in text', () => {
+      const built = buildKeywordLookupPayloadFromIdeas(
+        [
+          {
+            text: 'plumbers near me',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 80,
+              lowTopOfPageBidMicros: 2_000_000,
+              highTopOfPageBidMicros: 4_000_000,
+            },
+          },
+          {
+            text: 'drain cleaning',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 60,
+              lowTopOfPageBidMicros: 1_500_000,
+              highTopOfPageBidMicros: 3_000_000,
+            },
+          },
+          {
+            text: 'emergency plumbing repair',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 50,
+              lowTopOfPageBidMicros: 1_000_000,
+              highTopOfPageBidMicros: 6_000_000,
+            },
+          },
+        ],
+        'plumber',
+        ['plumber', 'drain cleaning'],
+        null,
+        'USD'
+      );
+
+      expect(built.keptCount).toBe(2);
+      expect(built.budgetMedian).toBe(3.5);
+      expect(built.kept.every((row) => !/austin/i.test(row.text))).toBe(true);
     });
 
     it('completeKeywordLookupAfterPlaceResult returns no_ads_account without calling Google', async () => {
@@ -870,8 +994,120 @@ describe('adsAutoCampaignService', () => {
           accountCurrencyCode: first.accountCurrencyCode,
           geoTargetResourceName: placeResultBase.geoTargetResourceName,
           languageResourceName: placeResultBase.languageResourceName,
+          lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
         })
       ).toBe(true);
+      expect(first.lookupVersion).toBe(KEYWORD_LOOKUP_COMPLETION_VERSION);
+    });
+
+    it('findStoredKeywordLookupCompletion ignores completions without lookupVersion', () => {
+      const stale = {
+        ok: true,
+        factVersion: 3,
+        accountCustomerId: '123',
+        accountCurrencyCode: 'USD',
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+        phrases: [{ text: 'legacy' }],
+      };
+      const match = findStoredKeywordLookupCompletion([stale], {
+        factVersion: 3,
+        accountCustomerId: '123',
+        accountCurrencyCode: 'USD',
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+        lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+      });
+      expect(match).toBeNull();
+    });
+
+    it('findStoredKeywordLookupCompletion does not reuse measured-v1 completions', () => {
+      const stale = {
+        ok: true,
+        lookupVersion: 'measured-v1',
+        factVersion: 3,
+        accountCustomerId: '123',
+        accountCurrencyCode: 'USD',
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+        phrases: [{ text: 'a' }, { text: 'b' }],
+        kept: [{ text: 'a' }, { text: 'b' }],
+      };
+      const match = findStoredKeywordLookupCompletion([stale], {
+        factVersion: 3,
+        accountCustomerId: '123',
+        accountCurrencyCode: 'USD',
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+        lookupVersion: KEYWORD_LOOKUP_COMPLETION_VERSION,
+      });
+      expect(match).toBeNull();
+    });
+
+    it('gateMeasuredKeywordLookupSeedProposals accepts plumber and rejects invalid seeds', () => {
+      const ctx = {
+        offer: 'plumber',
+        place: 'Austin',
+        businessName: 'Acme Plumbing',
+        pages: [{ title: 'Emergency drain cleaning', text: 'ignored' }],
+      };
+      const gated = gateMeasuredKeywordLookupSeedProposals(
+        ['plumber', 'hvac repair', 'drain cleaning', 'Austin plumber', 'solo'],
+        ctx
+      );
+      expect(gated.acceptedSeeds).toContain('plumber');
+      expect(gated.acceptedSeeds).toContain('drain cleaning');
+      expect(gated.acceptedSeeds).not.toContain('hvac repair');
+      expect(
+        gated.rejectedSeeds.some(
+          (row) =>
+            row.seed === 'hvac repair' &&
+            (row.reason === 'unnamed_service' || row.reason === 'missing_offer_or_title_word')
+        )
+      ).toBe(true);
+      expect(gated.rejectedSeeds.some((row) => row.reason === 'contains_city')).toBe(true);
+      expect(gated.rejectedSeeds.some((row) => row.reason === 'word_count')).toBe(true);
+    });
+
+    it('buildKeywordLookupPayloadFromIdeas keeps high bid above job share when low bid is within 20%', () => {
+      const built = buildKeywordLookupPayloadFromIdeas(
+        [
+          {
+            text: 'emergency plumbing service',
+            keywordIdeaMetrics: {
+              avgMonthlySearches: 40,
+              lowTopOfPageBidMicros: 1_000_000,
+              highTopOfPageBidMicros: 3_000_000,
+            },
+          },
+        ],
+        'plumbing repair',
+        ['emergency plumbing service'],
+        10,
+        'USD'
+      );
+      const kept = built.kept.find((row) => row.text === 'emergency plumbing service');
+      expect(kept).toBeTruthy();
+      expect(kept.high_bid_above_job_share).toBe(true);
+      expect(kept.maxCpcMicros).toBe(1_000_000);
+    });
+
+    it('buildMeasuredKeywordLookupSeedResult stores keyword_lookup_failed when completeJson is disabled', async () => {
+      const prior = process.env.LLM_ENABLED;
+      delete process.env.LLM_ENABLED;
+      const result = await buildMeasuredKeywordLookupSeedResult(
+        {
+          version: 1,
+          fields: {
+            services: ['Plumbing repair'],
+            serviceAreas: ['Austin'],
+          },
+        },
+        [{ title: 'Emergency Plumbing Repair', url: '/x' }],
+        'Test Co'
+      );
+      expect(result).toMatchObject({ ok: false, code: 'keyword_lookup_failed' });
+      if (prior !== undefined) process.env.LLM_ENABLED = prior;
     });
 
     it('resolveKeywordLookupWithIdeas returns keyword_lookup_failed when Google ideas fail', async () => {
@@ -1359,7 +1595,10 @@ describe('adsAutoCampaignService', () => {
       const expected = expectedReadBackFromPlanSlot(slot);
       const actual = {
         ...expected,
-        keywords: ['alpha', 'beta'],
+        keywords: [
+          { text: 'alpha', maxCpcMicros: null },
+          { text: 'beta', maxCpcMicros: null },
+        ],
         negatives: ['a', 'b'],
         finalUrl: expected.finalUrl,
       };
@@ -1526,7 +1765,7 @@ describe('adsAutoCampaignService', () => {
         },
         {
           name: 'generate_immutable_plan',
-          result: { flags: ['order_value_missing'] },
+          result: { blockers: [{ code: 'order_value_missing' }] },
         },
       ]);
       expect(checks.orderValueMissingFlagPresent).toBe(true);
