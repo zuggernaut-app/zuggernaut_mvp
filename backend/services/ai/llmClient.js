@@ -1,6 +1,7 @@
 'use strict';
 
 class LlmClientError extends Error {
+  /** @param {string} message */
   constructor(message, code = 'LLM_CLIENT_ERROR') {
     super(message);
     this.name = 'LlmClientError';
@@ -8,134 +9,94 @@ class LlmClientError extends Error {
   }
 }
 
-/** @type {boolean | null} — null until gpt-5-nano temperature probe completes */
-let gpt5NanoOmitsTemperature = null;
-let gpt5NanoTemperatureProbePromise = null;
-
-/**
- * @returns {boolean}
- */
 function isLlmEnabled() {
-  return process.env.LLM_ENABLED === 'true' && Boolean(process.env.OPENAI_API_KEY?.trim());
+  const flag = String(process.env.LLM_ENABLED ?? '').trim().toLowerCase();
+  const key = String(process.env.OPENAI_API_KEY ?? '').trim();
+  return flag === 'true' && key.length > 0;
+}
+
+/** @param {string} modelId */
+function isGpt5FamilyModel(modelId) {
+  return /^gpt-5/i.test(String(modelId ?? '').trim());
 }
 
 /**
- * @param {string} model
+ * @param {object} params
+ * @param {string} params.system
+ * @param {string} params.user
+ * @param {string} [params.model]
+ * @returns {Promise<unknown>}
  */
-function isGpt5FamilyModel(model) {
-  return /^gpt-5/i.test(String(model ?? '').trim());
-}
-
-/**
- * One live gpt-5-nano call to learn whether `temperature` is accepted for the GPT-5 family.
- */
-async function ensureGpt5NanoTemperatureProbe() {
-  if (gpt5NanoOmitsTemperature !== null) {
-    return;
-  }
-  if (gpt5NanoTemperatureProbePromise) {
-    await gpt5NanoTemperatureProbePromise;
-    return;
-  }
-
-  gpt5NanoTemperatureProbePromise = (async () => {
-    gpt5NanoOmitsTemperature = false;
-    if (!isLlmEnabled()) {
-      return;
-    }
-    const apiKey = process.env.OPENAI_API_KEY.trim();
-    try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'gpt-5-nano',
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: 'Reply with JSON: {"ok":true}' },
-            { role: 'user', content: '{"ping":1}' },
-          ],
-          temperature: 0.2,
-          max_tokens: 16,
-        }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = typeof body?.error?.message === 'string' ? body.error.message : '';
-        if (/temperature/i.test(msg)) {
-          gpt5NanoOmitsTemperature = true;
-        }
-      }
-    } catch {
-      // Keep default (send temperature) when probe cannot complete.
-    }
-  })();
-
-  await gpt5NanoTemperatureProbePromise;
-}
-
-/**
- * Structured JSON completion via OpenAI chat completions API.
- *
- * @param {{ system: string, user: string, schemaName?: string }} input
- * @returns {Promise<object>}
- */
-async function completeJson(input) {
+async function completeJson({ system, user, model }) {
   if (!isLlmEnabled()) {
-    throw new LlmClientError('LLM is disabled or OPENAI_API_KEY is missing.', 'LLM_DISABLED');
+    throw new LlmClientError('LLM is disabled or OPENAI_API_KEY is missing', 'llm_disabled');
   }
 
-  await ensureGpt5NanoTemperatureProbe();
+  const apiKey = process.env.OPENAI_API_KEY;
+  const modelId = model?.trim() || process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
 
-  const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
-  const apiKey = process.env.OPENAI_API_KEY.trim();
-  const bodyPayload = {
-    model,
+  /** @type {Record<string, unknown>} */
+  const body = {
+    model: modelId,
     response_format: { type: 'json_object' },
     messages: [
-      { role: 'system', content: input.system },
-      { role: 'user', content: input.user },
+      { role: 'system', content: system },
+      { role: 'user', content: user },
     ],
   };
-  if (!(isGpt5FamilyModel(model) && gpt5NanoOmitsTemperature === true)) {
-    bodyPayload.temperature = 0.2;
+  if (!isGpt5FamilyModel(modelId)) {
+    body.temperature = 0.2;
   }
 
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(bodyPayload),
-  });
+  let res;
+  try {
+    res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new LlmClientError(`OpenAI request failed: ${message}`, 'LLM_NETWORK_ERROR');
+  }
 
-  const body = await res.json().catch(() => ({}));
+  const text = await res.text();
   if (!res.ok) {
-    const msg =
-      typeof body?.error?.message === 'string' ? body.error.message : `OpenAI HTTP ${res.status}`;
-    throw new LlmClientError(msg, 'LLM_PROVIDER_ERROR');
+    let detail = text;
+    try {
+      const parsed = JSON.parse(text);
+      detail = parsed?.error?.message ?? text;
+    } catch {
+      // use raw text
+    }
+    throw new LlmClientError(detail || `OpenAI HTTP ${res.status}`, 'LLM_PROVIDER_ERROR');
   }
 
-  const content = body?.choices?.[0]?.message?.content;
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new LlmClientError('OpenAI returned non-JSON response', 'LLM_PROVIDER_ERROR');
+  }
+
+  const content = payload?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) {
-    throw new LlmClientError('OpenAI returned empty content.', 'LLM_EMPTY_RESPONSE');
+    throw new LlmClientError('OpenAI returned empty completion', 'LLM_PROVIDER_ERROR');
   }
 
   try {
     return JSON.parse(content);
   } catch {
-    throw new LlmClientError('OpenAI returned non-JSON content.', 'LLM_INVALID_JSON');
+    throw new LlmClientError('OpenAI returned invalid JSON in completion', 'LLM_PROVIDER_ERROR');
   }
 }
 
 module.exports = {
   LlmClientError,
   isLlmEnabled,
-  completeJson,
-  ensureGpt5NanoTemperatureProbe,
   isGpt5FamilyModel,
+  completeJson,
 };
