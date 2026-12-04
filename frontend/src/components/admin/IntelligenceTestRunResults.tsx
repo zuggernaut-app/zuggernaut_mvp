@@ -222,6 +222,106 @@ export function buildIntelligenceTestStrategySummaries(
   return { business, marketing }
 }
 
+type CampaignPreviewIntent = {
+  campaign?: { name?: string; budget?: { amountMicros?: number } }
+  adGroup?: { name?: string }
+  ad?: { finalUrl?: string; headlines?: string[]; descriptions?: string[] }
+  keywords?: { text?: string; maxCpcMicros?: number }[]
+  geoTargetConstant?: string
+  languageResourceName?: string
+  negatives?: unknown[]
+  action?: unknown
+}
+
+function CampaignPreviewSection({
+  detail,
+  currency,
+}: {
+  detail: IntelligenceTestRunDetail
+  currency: string
+}): ReactElement | null {
+  if (!isIntelligenceTestRunTerminal(detail.run.state)) return null
+
+  const planStep = findStep(detail.steps, 'generate_immutable_plan')
+  const planResult = planStep?.result ?? null
+  if (!planResult || typeof planResult !== 'object') return null
+
+  const planStatus = typeof planResult.status === 'string' ? planResult.status : ''
+  const blockers = Array.isArray(planResult.blockers) ? planResult.blockers : []
+
+  if (planStatus === 'refused') {
+    return (
+      <section style={{ marginTop: '2rem', paddingTop: '1rem', borderTop: '1px solid #ddd' }}>
+        <h3>Campaign preview (as of this test run)</h3>
+        <p>The plan was refused. No campaign can be created from this plan.</p>
+        <h4>Blockers</h4>
+        <pre style={{ whiteSpace: 'pre-wrap' }}>{renderScalar(blockers)}</pre>
+      </section>
+    )
+  }
+
+  const preview = planResult.campaignPreview as CampaignPreviewIntent | null | undefined
+  if (!preview) return null
+
+  const keywords = Array.isArray(preview.keywords) ? preview.keywords : []
+  const headlines = Array.isArray(preview.ad?.headlines) ? preview.ad.headlines : []
+  const descriptions = Array.isArray(preview.ad?.descriptions) ? preview.ad.descriptions : []
+  const negatives = Array.isArray(preview.negatives) ? preview.negatives : []
+  const geo = String(preview.geoTargetConstant ?? '').trim()
+  const language = String(preview.languageResourceName ?? '').trim()
+
+  return (
+    <section style={{ marginTop: '2rem', paddingTop: '1rem', borderTop: '1px solid #ddd' }}>
+      <h3>Campaign preview (as of this test run)</h3>
+      <p>This campaign is reviewable from the marketing strategy above. It has not been sent to Google Ads.</p>
+      <p>
+        <strong>Paused. Search only.</strong>
+      </p>
+      <dl>
+        <dt>Campaign name</dt>
+        <dd>{renderScalar(preview.campaign?.name)}</dd>
+        <dt>Daily budget</dt>
+        <dd>{formatMicros(preview.campaign?.budget?.amountMicros, currency)}</dd>
+        <dt>Keywords</dt>
+        <dd>
+          {keywords.length < 1 ? (
+            '—'
+          ) : (
+            <ul style={{ margin: 0, paddingLeft: '1.25rem' }}>
+              {keywords.map((row, index) => (
+                <li key={`${String(row.text ?? index)}-${index}`}>
+                  {renderScalar(row.text)}
+                  {row.maxCpcMicros != null ? <> — max CPC {formatMicros(row.maxCpcMicros, currency)}</> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </dd>
+        <dt>Headlines</dt>
+        <dd>{headlines.length > 0 ? headlines.join(' | ') : '—'}</dd>
+        <dt>Descriptions</dt>
+        <dd>{descriptions.length > 0 ? descriptions.join(' | ') : '—'}</dd>
+        <dt>Final URL</dt>
+        <dd>{renderScalar(preview.ad?.finalUrl)}</dd>
+        {geo ? (
+          <>
+            <dt>Location</dt>
+            <dd>{geo}</dd>
+          </>
+        ) : null}
+        {language ? (
+          <>
+            <dt>Language</dt>
+            <dd>{language}</dd>
+          </>
+        ) : null}
+        <dt>Negatives</dt>
+        <dd>{negatives.length > 0 ? negatives.map((n) => String(n)).join(', ') : '—'}</dd>
+      </dl>
+    </section>
+  )
+}
+
 function StrategySummarySection({
   summaries,
 }: {
@@ -818,6 +918,7 @@ export function IntelligenceTestRunResults({ detail }: IntelligenceTestRunResult
       </ol>
 
       {strategySummaries ? <StrategySummarySection summaries={strategySummaries} /> : null}
+      <CampaignPreviewSection detail={detail} currency={currency} />
     </section>
   )
 }

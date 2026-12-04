@@ -2503,6 +2503,7 @@ module.exports = {
   marketingAiPlanStartGateDisplayFromStored,
   diffMarketingAiPlanReadBack,
   expectedReadBackFromPlanSlot,
+  buildProviderIntentFromMarketingAiPlanSlot,
   readIntelligenceTestAdsConnectionContext,
   normalizeAdsCustomerId,
   saveIntelligenceTestPlanLevelOnLookupCompletion,

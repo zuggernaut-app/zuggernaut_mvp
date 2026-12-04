@@ -1319,6 +1319,7 @@ async function executeIntelligenceTestRun(runId) {
     resolveKeywordLookupWithIdeas,
     normalizeAdsCustomerId,
     saveIntelligenceTestPlanLevelOnLookupCompletion,
+    buildProviderIntentFromMarketingAiPlanSlot,
     KEYWORD_LOOKUP_REFUSAL_CODES,
   } = require('./adsAutoCampaignService');
   const { generateImmutableMarketingAiPlan } = require('./leadCampaignRegenerationService');
@@ -1766,17 +1767,31 @@ async function executeIntelligenceTestRun(runId) {
           businessId,
           accountCustomerId: config.customerId,
         });
+        const plan = planResult.plan ?? null;
+        const planStatus = String(plan?.status ?? '');
+        const recommendedSlot = plan?.recommended ?? null;
+        let campaignPreview = null;
+        if (planStatus !== 'refused' && recommendedSlot) {
+          const built = buildProviderIntentFromMarketingAiPlanSlot(
+            plan,
+            'recommended',
+            input.businessName
+          );
+          const { planSlot: _planSlot, ...previewWithoutSlot } = built;
+          campaignPreview = previewWithoutSlot;
+        }
         await succeed(step._id, {
-          planId: planResult.plan?._id?.toString?.() ?? null,
-          status: planResult.plan?.status ?? null,
-          planTier: planResult.plan?.planTier ?? null,
-          combinedCeilingMicros: planResult.plan?.combinedCeilingMicros ?? null,
-          flags: planResult.plan?.flags ?? [],
-          blockers: planResult.plan?.blockers ?? [],
-          recommended: planResult.plan?.recommended ?? null,
-          alternative: planResult.plan?.alternative ?? null,
+          planId: plan?._id?.toString?.() ?? null,
+          status: plan?.status ?? null,
+          planTier: plan?.planTier ?? null,
+          combinedCeilingMicros: plan?.combinedCeilingMicros ?? null,
+          flags: plan?.flags ?? [],
+          blockers: plan?.blockers ?? [],
+          recommended: recommendedSlot,
+          alternative: plan?.alternative ?? null,
           refusal: planResult.refusal ?? false,
           adsProviderIdsCreated: afterProviderIds - beforeProviderIds,
+          campaignPreview,
         });
         await finalizeIntelligenceTestRun(runId, { state: 'finished' });
         return;

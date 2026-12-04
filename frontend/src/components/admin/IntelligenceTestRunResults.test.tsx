@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import type { IntelligenceTestRunDetail } from '../../api/intelligenceTestRuns'
@@ -30,6 +30,7 @@ const readyPlanDetail: IntelligenceTestRunDetail = {
       nextBuyerStep: 'quote',
       planLevel: 'starter',
       jobValue: 'not_sure',
+      grossProfit: 'not_sure',
       weeklyCapacity: 'not_sure',
     },
     googleAdsConnectionId: null,
@@ -87,6 +88,26 @@ const readyPlanDetail: IntelligenceTestRunDetail = {
           learningClicksPerDay: 3,
         },
         alternative: null,
+        campaignPreview: {
+          campaign: {
+            name: 'MioSalon — Salon and Spa Software [recommended]',
+            budget: {
+              name: 'MioSalon budget recommended plan-1',
+              amountMicros: 42_000_000,
+            },
+          },
+          adGroup: { name: 'MioSalon — Salon and Spa Software' },
+          ad: {
+            finalUrl: 'https://www.miosalon.com/',
+            headlines: ['Get a quote'],
+            descriptions: ['Trusted software'],
+          },
+          keywords: [{ text: 'salon and spa software round rock texas', matchType: 'PHRASE', index: 0 }],
+          geoTargetConstant: '',
+          languageResourceName: '',
+          negatives: [],
+          action: 'forms',
+        },
       },
     },
   ],
@@ -188,7 +209,7 @@ describe('IntelligenceTestRunResults', () => {
     }
     render(<IntelligenceTestRunResults detail={detail} />)
     expect(screen.getByText('Kept')).toBeInTheDocument()
-    expect(screen.getByText('Negatives')).toBeInTheDocument()
+    expect(screen.getAllByText('Negatives').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('Flagged')).toBeInTheDocument()
     expect(screen.getByText('Geo id')).toBeInTheDocument()
     expect(screen.getByText('Accepted seeds')).toBeInTheDocument()
@@ -238,6 +259,75 @@ describe('IntelligenceTestRunResults', () => {
     render(<IntelligenceTestRunResults detail={knownGrossDetail} />)
     expect(screen.getByText(/you keep \$120.00/i)).toBeInTheDocument()
     expect(screen.queryByText(/this is an assumption \(half the job value\)/i)).not.toBeInTheDocument()
+  })
+
+  it('renders campaign preview aligned with recommended slot for a ready plan', () => {
+    render(<IntelligenceTestRunResults detail={readyPlanDetail} />)
+    const planResult = readyPlanDetail.steps.find((s) => s.name === 'generate_immutable_plan')?.result as {
+      recommended: Record<string, unknown>
+      campaignPreview: {
+        campaign: { budget: { amountMicros: number } }
+        ad: { headlines: string[]; descriptions: string[] }
+        keywords: { text: string; maxCpcMicros?: number }[]
+      }
+    }
+    const recommended = planResult.recommended
+    const preview = planResult.campaignPreview
+    expect(preview.campaign.budget.amountMicros).toBe(recommended.createdBudgetMicros)
+    expect(preview.keywords.map((k) => ({ text: k.text, maxCpcMicros: k.maxCpcMicros }))).toEqual(
+      (recommended.keywords as { text: string; maxCpcMicros?: number }[]).map((k) => ({
+        text: k.text,
+        maxCpcMicros: k.maxCpcMicros,
+      })),
+    )
+    expect(preview.ad.headlines).toEqual(
+      (recommended.headlines as { text: string }[]).map((row) => row.text),
+    )
+    expect(preview.ad.descriptions).toEqual(
+      (recommended.descriptions as { text: string }[]).map((row) => row.text),
+    )
+    expect(screen.getByRole('heading', { name: /Campaign preview \(as of this test run\)/i })).toBeInTheDocument()
+    expect(screen.getByText(/This campaign is reviewable/i)).toBeInTheDocument()
+    expect(screen.getByText('Paused. Search only.')).toBeInTheDocument()
+    expect(screen.getByText('MioSalon — Salon and Spa Software [recommended]')).toBeInTheDocument()
+    const previewSection = screen
+      .getByRole('heading', { name: /Campaign preview \(as of this test run\)/i })
+      .closest('section')
+    expect(previewSection).toBeTruthy()
+    expect(within(previewSection as HTMLElement).getByText(/salon and spa software round rock texas/)).toBeInTheDocument()
+    expect(screen.queryByText(/approve/i)).not.toBeInTheDocument()
+  })
+
+  it('shows blockers only for a refused plan campaign preview', () => {
+    const refused: IntelligenceTestRunDetail = {
+      ...readyPlanDetail,
+      steps: [
+        readyPlanDetail.steps[0],
+        {
+          ...readyPlanDetail.steps[1],
+          result: {
+            planId: 'plan-refused',
+            status: 'refused',
+            planTier: 'starter',
+            blockers: [{ code: 'not_viable', message: 'Business not viable' }],
+            refusal: true,
+            flags: [],
+            adsProviderIdsCreated: 0,
+            recommended: null,
+            campaignPreview: null,
+          },
+        },
+      ],
+    }
+    render(<IntelligenceTestRunResults detail={refused} />)
+    const previewSection = screen
+      .getByRole('heading', { name: /Campaign preview \(as of this test run\)/i })
+      .closest('section')
+    expect(previewSection).toBeTruthy()
+    expect(within(previewSection as HTMLElement).getByText(/No campaign can be created from this plan/i)).toBeInTheDocument()
+    expect(within(previewSection as HTMLElement).getByText(/Business not viable/)).toBeInTheDocument()
+    expect(screen.queryByText('Paused. Search only.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Daily budget')).not.toBeInTheDocument()
   })
 
   it('hides readable strategy sections while the run is still running', () => {

@@ -22,6 +22,7 @@ const {
   evaluateMarketingAiPlanStartGateProposals,
   diffMarketingAiPlanReadBack,
   expectedReadBackFromPlanSlot,
+  buildProviderIntentFromMarketingAiPlanSlot,
   validateKeywordLookupAdsAccount,
   saveIntelligenceTestPlanLevelOnLookupCompletion,
   normalizeAdsCustomerId,
@@ -1770,6 +1771,28 @@ describe('adsAutoCampaignService', () => {
       expect(detail.run.state).toBe('interrupted');
     });
 
+    it('buildProviderIntentFromMarketingAiPlanSlot includes planSlot on the built object', () => {
+      const slot = {
+        offer: 'Emergency plumbing',
+        createdBudgetMicros: 5_000_000,
+        finalUrl: 'https://example.com/',
+        keywords: [{ text: 'plumber', maxCpcMicros: 1_000_000 }],
+        headlines: [{ text: 'Headline' }],
+        descriptions: [{ text: 'Description' }],
+        negatives: ['jobs'],
+        geoTargetResourceName: 'geoTargetConstants/1',
+        languageResourceName: 'languageConstants/1000',
+        action: 'calls',
+      };
+      const plan = { _id: new mongoose.Types.ObjectId(), recommended: slot };
+      const intent = buildProviderIntentFromMarketingAiPlanSlot(plan, 'recommended', 'Acme Plumbing');
+      expect(intent.planSlot).toBe(slot);
+      expect(intent.campaign.budget.amountMicros).toBe(slot.createdBudgetMicros);
+      expect(intent.keywords).toEqual([
+        { text: 'plumber', matchType: 'PHRASE', index: 0, maxCpcMicros: 1_000_000 },
+      ]);
+    });
+
     it('diffMarketingAiPlanReadBack normalizes keyword order', () => {
       const slot = {
         createdBudgetMicros: 5_000_000,
@@ -1973,6 +1996,98 @@ describe('adsAutoCampaignService', () => {
       expect(detail.run.stopCode).toBe('no_usable_page');
       const step = detail.steps.find((s) => s.name === 'verify_scrape_pages');
       expect(step?.code).toBe('no_usable_page');
+    });
+
+    it('stores campaign preview on generate_immutable_plan when plan is ready', async () => {
+      const { admin } = await seedIntelTestEnv();
+      await mockSuccessfulScrape([{ url: 'https://intel-test.example/', readable: true }]);
+      const recommended = {
+        offer: 'Emergency plumbing',
+        createdBudgetMicros: 5_000_000,
+        finalUrl: 'https://intel-test.example/',
+        keywords: [
+          { text: 'emergency plumber', maxCpcMicros: 1_500_000 },
+          { text: 'plumber austin', maxCpcMicros: 2_000_000 },
+        ],
+        headlines: [{ text: 'Fast help' }, { text: 'Call now' }],
+        descriptions: [{ text: 'Licensed plumbers' }],
+        negatives: ['jobs', 'hiring'],
+        geoTargetResourceName: 'geoTargetConstants/2001',
+        languageResourceName: 'languageConstants/1000',
+        action: 'calls',
+      };
+      jest.spyOn(adsSvc, 'resolveKeywordLookupWithIdeas').mockResolvedValue({ ok: false, code: 'no_place' });
+      jest.spyOn(regenSvc, 'generateImmutableMarketingAiPlan').mockResolvedValue({
+        ok: true,
+        plan: {
+          _id: new mongoose.Types.ObjectId(),
+          status: 'ready',
+          planTier: 'starter',
+          flags: [],
+          blockers: [],
+          combinedCeilingMicros: 10_000_000,
+          recommended,
+          alternative: null,
+        },
+        refusal: false,
+      });
+      const created = await createIntelligenceTestRun(admin._id, baseInput());
+      expect(created.ok).toBe(true);
+      await executeIntelligenceTestRun(created.runId);
+      const detail = await getIntelligenceTestRunDetail(created.runId);
+      expect(detail.run.state).toBe('finished');
+      const planStep = detail.steps.find((s) => s.name === 'generate_immutable_plan');
+      expect(planStep?.status).toBe('succeeded');
+      const preview = planStep?.result?.campaignPreview;
+      expect(preview).toBeTruthy();
+      expect(preview.planSlot).toBeUndefined();
+      expect(preview.campaign.budget.amountMicros).toBe(recommended.createdBudgetMicros);
+      expect(
+        preview.keywords.map((row) => ({
+          text: row.text,
+          maxCpcMicros: row.maxCpcMicros,
+        }))
+      ).toEqual(
+        recommended.keywords.map((row) => ({
+          text: row.text,
+          maxCpcMicros: row.maxCpcMicros,
+        }))
+      );
+      expect(preview.ad.headlines).toEqual(['Fast help', 'Call now']);
+      expect(preview.ad.descriptions).toEqual(['Licensed plumbers']);
+      expect(planStep?.result?.adsProviderIdsCreated).toBe(0);
+    });
+
+    it('skips campaign preview when plan status is refused', async () => {
+      const { admin } = await seedIntelTestEnv();
+      await mockSuccessfulScrape([{ url: 'https://intel-test.example/', readable: true }]);
+      jest.spyOn(adsSvc, 'resolveKeywordLookupWithIdeas').mockResolvedValue({ ok: false, code: 'no_place' });
+      jest.spyOn(regenSvc, 'generateImmutableMarketingAiPlan').mockResolvedValue({
+        ok: true,
+        plan: {
+          _id: new mongoose.Types.ObjectId(),
+          status: 'refused',
+          planTier: 'starter',
+          flags: [],
+          blockers: [{ code: 'not_viable', message: 'Not viable' }],
+          combinedCeilingMicros: null,
+          recommended: {
+            offer: 'Emergency plumbing',
+            createdBudgetMicros: 5_000_000,
+            finalUrl: 'https://intel-test.example/',
+            keywords: [{ text: 'plumber' }],
+            headlines: [{ text: 'H' }],
+            descriptions: [{ text: 'D' }],
+          },
+        },
+        refusal: true,
+      });
+      const created = await createIntelligenceTestRun(admin._id, baseInput());
+      await executeIntelligenceTestRun(created.runId);
+      const detail = await getIntelligenceTestRunDetail(created.runId);
+      const planStep = detail.steps.find((s) => s.name === 'generate_immutable_plan');
+      expect(planStep?.status).toBe('succeeded');
+      expect(planStep?.result?.campaignPreview).toBeNull();
     });
 
     it('continues through plan generation when keyword lookup is refused', async () => {
