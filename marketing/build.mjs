@@ -37,7 +37,7 @@ for (const file of walk(srcDir)) {
   mkdirSync(dirname(dest), { recursive: true });
 
   const isText =
-    /\.(html?|css|xml|txt|svg|json|webmanifest)$/i.test(file) ||
+    /\.(html?|css|js|xml|txt|svg|json|webmanifest)$/i.test(file) ||
     file.endsWith('.htaccess');
 
   if (isText) {

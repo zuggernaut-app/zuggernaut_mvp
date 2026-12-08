@@ -36,7 +36,7 @@
         </a>
         <div class="site-header__actions">
           <a class="header-link" href="%APP_URL%/login">Log in</a>
-          <a class="header-link" href="#url-hero-top" id="signup-focus">Sign up</a>
+          <a class="header-link" href="%APP_URL%/start">Sign up</a>
         </div>
       </div>
     </header>
@@ -80,8 +80,11 @@
                 placeholder="Paste your business website link here"
                 required
               />
-              <button class="url-bar__submit" type="submit">Start</button>
+              <button class="url-bar__submit" type="submit" disabled>Start</button>
             </form>
+            <p class="url-bar__hint" id="url-hint-top" hidden>
+              Enter a full website link, like yourbusiness.com.
+            </p>
           </div>
         </div>
       </section>
@@ -181,8 +184,11 @@
                 placeholder="Paste your business website link here"
                 required
               />
-              <button class="url-bar__submit" type="submit">Start</button>
+              <button class="url-bar__submit" type="submit" disabled>Start</button>
             </form>
+            <p class="url-bar__hint" id="url-hint-bottom" hidden>
+              Enter a full website link, like yourbusiness.com.
+            </p>
           </div>
         </div>
       </section>
@@ -210,7 +216,7 @@
           <nav class="site-footer__nav" aria-label="Account">
             <h3 class="site-footer__nav-title">Account</h3>
             <ul class="site-footer__links">
-              <li><a href="#url-hero-bottom" id="footer-signup-focus">Sign up</a></li>
+              <li><a href="%APP_URL%/start">Sign up</a></li>
               <li><a href="%APP_URL%/login">Log in</a></li>
             </ul>
           </nav>

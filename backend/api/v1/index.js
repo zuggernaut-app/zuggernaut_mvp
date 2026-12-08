@@ -30,6 +30,7 @@ if (process.env.E2E_FIXTURE_ROUTES === 'true') {
 
 router.use('/users', require('./users'));
 router.use('/auth', require('./auth'));
+router.use('/public', require('./publicGuestStart'));
 router.use('/onboarding', require('./onboarding'));
 router.use('/business-contexts', require('./businessContexts'));
 router.use('/business-setup', require('./businessSetup'));

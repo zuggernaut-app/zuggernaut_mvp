@@ -38,13 +38,16 @@ const PUBLIC_PATHS = new Set([
   '/',
   '/register',
   '/login',
+  '/start',
   '/password-reset',
   '/password-reset/request',
 ])
 
 /** Logged-out visitors may open these routes; a 401 here is not an expired session. */
 export function isPublicPath(pathname: string): boolean {
-  return PUBLIC_PATHS.has(pathname)
+  if (PUBLIC_PATHS.has(pathname)) return true
+  if (pathname.startsWith('/start')) return true
+  return false
 }
 
 function reconcileOnboardingDraftsForSession(nextUserId: string): void {

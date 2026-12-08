@@ -1,0 +1,238 @@
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(241, 245, 249, 0.92);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.topInner {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0.75rem clamp(1rem, 4vw, 2rem);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 700;
+  color: var(--color-text);
+  text-decoration: none;
+  letter-spacing: -0.02em;
+}
+
+.wordmark:hover {
+  text-decoration: none;
+  color: var(--color-text);
+}
+
+.navLink {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--color-muted);
+  text-decoration: none;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.375rem;
+}
+
+.navLink:hover {
+  color: var(--color-text);
+  background: rgba(15, 23, 42, 0.04);
+  text-decoration: none;
+}
+
+.progress {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0  clamp(1rem, 4vw, 2rem) 0.75rem;
+}
+
+.progressLabel {
+  margin: 0 0 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.progressBar {
+  height: 4px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--color-accent);
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.main {
+  flex: 1;
+  width: min(100% - 2rem, 48rem);
+  margin: 0 auto;
+  padding: clamp(1.5rem, 4vw, 2.5rem) 0 clamp(3rem, 6vw, 4rem);
+}
+
+.mainWide {
+  max-width: 52rem;
+}
+
+.card {
+  background: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: 1rem;
+  padding: clamp(1.25rem, 3vw, 1.75rem);
+  box-shadow: var(--shadow);
+}
+
+.heroBg {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #f7fbfa 0%, #ecfdf5 55%, #f0fdfa 100%);
+  min-height: calc(100vh - 3.5rem);
+}
+
+.heroBgInner {
+  position: relative;
+  z-index: 1;
+}
+
+.collectCenter {
+  min-height: calc(100vh - 6rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.fieldCard {
+  background: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: 1rem;
+  padding: 1rem 1.1rem;
+  margin-bottom: 0.85rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.fieldLabel {
+  margin: 0 0 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.chip {
+  padding: 0.55rem 0.9rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: #f8fafc;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.chipSelected {
+  border-color: var(--color-accent);
+  background: #ccfbf1;
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.motif {
+  width: 4.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.motifBar {
+  fill: #0d9488;
+  animation: motifPulse 1.2s ease-in-out infinite;
+}
+
+.motifBar:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.motifBar:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes motifPulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+.stat {
+  margin: 0 0 0.85rem;
+  padding: 1rem 1.1rem;
+  background: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: 1rem;
+  line-height: 1.55;
+}
+
+.googleBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  width: 100%;
+  padding: 0.75rem;
+  font-weight: 600;
+  border-radius: var(--radius);
+  border: 1px solid var(--color-border);
+  background: #f8fafc;
+  color: #94a3b8;
+  cursor: not-allowed;
+  margin-bottom: 1rem;
+}
+
+.skipBtn {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.fieldHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}

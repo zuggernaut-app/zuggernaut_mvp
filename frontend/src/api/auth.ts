@@ -9,6 +9,7 @@ export interface LoginBody {
 export interface RegisterBody extends LoginBody {
   phone: string
   websiteUrl?: string
+  guestSessionToken?: string
 }
 
 export type AuthSessionResponse = { user: UserDto }

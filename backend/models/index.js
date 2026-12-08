@@ -23,6 +23,7 @@ require('./Subscription');
 require('./Org');
 require('./Membership');
 require('./InviteToken');
+require('./GuestStartSession');
 
 module.exports = {
   User: require('./User'),
@@ -48,4 +49,5 @@ module.exports = {
   Org: require('./Org'),
   Membership: require('./Membership'),
   InviteToken: require('./InviteToken'),
+  GuestStartSession: require('./GuestStartSession'),
 };

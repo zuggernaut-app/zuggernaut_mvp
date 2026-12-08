@@ -33,6 +33,7 @@ const { sendEmail } = require('../../lib/notifications/emailTransport');
 const { issueCsrfCookie } = require('../../lib/auth/csrf');
 const { requireAuth } = require('./middleware/requireAuth');
 const { createBusinessDraftForUser } = require('../../services/onboarding/businessDraftService');
+const { claimGuestSessionForUser, getGuestSession } = require('../../services/onboarding/guestStartService');
 const { startSignupScrape } = require('../../services/capabilities/leadCampaignScrapeService');
 const { normalizeStartUrl } = require('../../services/scraper/staticScraper');
 const { createLogger } = require('../../lib/observability/logger');
@@ -158,6 +159,8 @@ router.post('/register', authWriteLimiter, async (req, res, next) => {
     typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const phoneRaw = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
   const websiteRaw = typeof req.body?.websiteUrl === 'string' ? req.body.websiteUrl.trim() : '';
+  const guestSessionToken =
+    typeof req.body?.guestSessionToken === 'string' ? req.body.guestSessionToken.trim() : '';
   const pwdRaw = typeof req.body?.password === 'string' ? req.body.password : '';
 
   if (!emailRaw) {
@@ -194,7 +197,16 @@ router.post('/register', authWriteLimiter, async (req, res, next) => {
   }
 
   const websiteCheck = validateOptionalHttpUrl(websiteRaw);
-  const websiteUrl = websiteCheck.ok ? websiteCheck.value : undefined;
+  let websiteUrl = websiteCheck.ok ? websiteCheck.value : undefined;
+  if (!websiteUrl && guestSessionToken) {
+    const guestSession = await getGuestSession(guestSessionToken);
+    if (guestSession?.websiteUrl) {
+      const guestUrlCheck = validateOptionalHttpUrl(guestSession.websiteUrl);
+      if (guestUrlCheck.ok) {
+        websiteUrl = guestUrlCheck.value;
+      }
+    }
+  }
 
   try {
     const passwordHash = await hashPassword(pwdRaw);
@@ -206,6 +218,14 @@ router.post('/register', authWriteLimiter, async (req, res, next) => {
     });
 
     const primaryBusinessId = await bootstrapRegistrationBusiness(user);
+
+    if (guestSessionToken) {
+      await claimGuestSessionForUser({
+        token: guestSessionToken,
+        userId: user._id,
+        businessId: primaryBusinessId,
+      });
+    }
 
     attachSessionCookie(res, user);
 

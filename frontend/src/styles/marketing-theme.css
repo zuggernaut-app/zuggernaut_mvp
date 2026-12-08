@@ -1,0 +1,74 @@
+.marketing-theme {
+  --color-bg: #f1f5f9;
+  --color-surface: #ffffff;
+  --color-border: #e2e8f0;
+  --color-text: #0f172a;
+  --color-muted: #64748b;
+  --color-accent: #0d9488;
+  --color-accent-hover: #0f766e;
+  --color-danger: #dc2626;
+  --color-success: #059669;
+  --radius: 0.65rem;
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  color-scheme: light;
+  color: var(--color-text);
+  background-color: var(--color-bg);
+}
+
+.marketing-theme a {
+  color: var(--color-accent);
+}
+
+.marketing-theme a:hover {
+  color: var(--color-accent-hover);
+}
+
+.marketing-theme h1 {
+  font-size: clamp(1.65rem, 3.5vw, 2.1rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.marketing-theme p.lead {
+  color: #475569;
+  font-size: 1.05rem;
+  line-height: 1.55;
+}
+
+.marketing-theme .field input,
+.marketing-theme .field textarea,
+.marketing-theme .field select {
+  background: #f8fafc;
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+
+.marketing-theme .field input:focus,
+.marketing-theme .field textarea:focus {
+  outline: 2px solid rgba(13, 148, 136, 0.35);
+  border-color: var(--color-accent);
+  background: #fff;
+}
+
+.marketing-theme .btn-primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #fff;
+}
+
+.marketing-theme .btn-primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.marketing-theme .btn-secondary {
+  background: #fff;
+  color: var(--color-text);
+  border-color: var(--color-border);
+}
+
+.marketing-theme .alert-info {
+  background: #f0fdfa;
+  border: 1px solid rgba(13, 148, 136, 0.25);
+  color: #0f766e;
+}

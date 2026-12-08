@@ -176,9 +176,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     if (looksLikeProxyOrDown && import.meta.env.DEV) {
       msg =
         'API server unreachable or proxy error (start Express on port 3000 — see vite.config.ts `server.proxy`).'
-    } else if (looksLikeExpressUnmatchedRoute && import.meta.env.DEV) {
+    } else if (looksLikeExpressUnmatchedRoute) {
       msg =
-        'API route not found on the running backend. Restart Express (`npm start` in `backend/`) so new routes load, then retry.'
+        import.meta.env.DEV
+          ? 'API route not found on the running backend. Restart Express (`npm start` in `backend/`) so new routes load, then retry.'
+          : 'We could not reach the reading service. Try again in a moment.'
+    } else if (typeof msg === 'string' && /<(!DOCTYPE|html)/i.test(msg)) {
+      msg = 'We could not reach the reading service. Try again in a moment.'
     }
 
     if (res.status === 401) {

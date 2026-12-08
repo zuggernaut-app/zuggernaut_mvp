@@ -4,6 +4,7 @@ import { RequireAuth } from './RequireAuth'
 import { RequirePlatformAdmin } from './RequirePlatformAdmin'
 import { HomePage } from '../pages/HomePage'
 import { RegisterPage } from '../pages/RegisterPage'
+import { StartFlowPage } from '../pages/StartFlowPage'
 import { CustomerSignupDetailsPage } from '../pages/CustomerSignupDetailsPage'
 import { LoginPage } from '../pages/LoginPage'
 import { RequestPasswordResetPage } from '../pages/RequestPasswordResetPage'
@@ -36,6 +37,7 @@ export function AppRoutes(): ReactElement {
     <Routes>
       <Route path="/" element={<HomePage />} />
       <Route path="/register" element={<RegisterPage />} />
+      <Route path="/start" element={<StartFlowPage />} />
       <Route
         path="/signup/business-details"
         element={
