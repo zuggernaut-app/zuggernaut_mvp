@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Your business — Zuggernaut preview</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="src/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="src/styles.css" />
+    <link rel="stylesheet" href="onboarding-preview.css" />
+  </head>
+  <body class="ob-shell">
+    <p class="ob-preview-banner">
+      Preview: <a href="onboarding-index.html">All onboarding screens</a> ·
+      <a href="onboarding-collecting.html">Back to collecting</a>
+    </p>
+    <header class="ob-top">
+      <div class="ob-top__inner">
+        <a class="ob-wordmark" href="hero-url-preview.html">
+          <img src="src/logo.svg" alt="" width="20" height="20" />
+          Zuggernaut
+        </a>
+        <a class="ob-advisor" href="#" id="advisor-open">Talk to an advisor</a>
+      </div>
+      <div class="ob-progress">
+        <p class="ob-progress__label">Step 1 of 3 — Your business</p>
+        <div class="ob-progress__bar" aria-hidden="true">
+          <div class="ob-progress__fill" style="width: 33%"></div>
+        </div>
+      </div>
+    </header>
+    <main class="ob-main">
+      <h1 class="ob-title">Does this look right?</h1>
+      <p class="ob-lead">
+        We pulled this from your site. Edit anything that’s off — you can skip the rest for now.
+      </p>
+
+      <div class="ob-stack">
+        <section class="ob-field">
+          <p class="ob-field__label">Business name</p>
+          <input class="ob-input" type="text" value="Roto-Rooter Plumbing &amp; Water Cleanup" id="biz-name" />
+        </section>
+
+        <section class="ob-field">
+          <p class="ob-field__label">Main service you want leads for</p>
+          <div class="ob-chips" id="service-chips">
+            <button type="button" class="ob-chip is-selected" data-value="drain">Drain cleaning</button>
+            <button type="button" class="ob-chip" data-value="plumbing">Plumbing repair</button>
+            <button type="button" class="ob-chip" data-value="water">Water cleanup</button>
+            <button type="button" class="ob-chip" data-value="other">Something else</button>
+          </div>
+        </section>
+
+        <section class="ob-field">
+          <p class="ob-field__label">City you serve for this service</p>
+          <input class="ob-input" type="text" value="Austin, TX" id="biz-city" />
+        </section>
+
+        <section class="ob-field">
+          <p class="ob-field__label">How customers usually reach you</p>
+          <div class="ob-chips" id="contact-chips">
+            <button type="button" class="ob-chip is-selected" data-value="call">Phone call</button>
+            <button type="button" class="ob-chip" data-value="form">Website form</button>
+            <button type="button" class="ob-chip" data-value="both">Both</button>
+          </div>
+        </section>
+
+        <section class="ob-field ob-field--empty" id="price-field">
+          <div class="ob-field__head">
+            <p class="ob-field__label">Typical job price (before costs)</p>
+            <button type="button" class="ob-skip" id="skip-price">Skip for now</button>
+          </div>
+          <div class="ob-chips" id="price-chips">
+            <button type="button" class="ob-chip" data-value="150">Under $200</button>
+            <button type="button" class="ob-chip" data-value="350">$200 – $500</button>
+            <button type="button" class="ob-chip" data-value="750">$500 – $1,000</button>
+            <button type="button" class="ob-chip" data-value="1500">$1,000+</button>
+          </div>
+          <p class="ob-note" id="price-note" hidden>
+            If you skip, we won’t show a daily ad budget until you add a typical job price.
+          </p>
+        </section>
+
+        <section class="ob-field ob-field--empty">
+          <div class="ob-field__head">
+            <p class="ob-field__label">What you keep after costs (roughly)</p>
+            <button type="button" class="ob-skip" data-skip-default="keep">Skip — use ~half</button>
+          </div>
+          <div class="ob-chips">
+            <button type="button" class="ob-chip">About a quarter</button>
+            <button type="button" class="ob-chip">About half</button>
+            <button type="button" class="ob-chip">Most of it</button>
+          </div>
+        </section>
+
+        <section class="ob-field ob-field--empty">
+          <div class="ob-field__head">
+            <p class="ob-field__label">Jobs you could take per week from ads</p>
+            <button type="button" class="ob-skip" data-skip-default="capacity">Skip — not sure yet</button>
+          </div>
+          <div class="ob-chips">
+            <button type="button" class="ob-chip">1–2</button>
+            <button type="button" class="ob-chip">3–5</button>
+            <button type="button" class="ob-chip">6+</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="ob-actions">
+        <a class="ob-btn ob-btn--primary" id="to-campaign" href="onboarding-campaign.html">See your ad plan</a>
+      </div>
+    </main>
+    <dialog id="advisor-panel" style="max-width: 22rem; border-radius: 1rem; border: 1px solid #e2e8f0; padding: 1.25rem">
+      <p style="margin: 0 0 0.5rem; font-weight: 700">Talk to an advisor</p>
+      <p style="margin: 0 0 1rem; font-size: 0.9375rem; color: #475569">Preview only.</p>
+      <button type="button" class="ob-btn ob-btn--ghost" id="advisor-close">Close</button>
+    </dialog>
+    <script>
+      (function () {
+        function wireChips(root) {
+          root.querySelectorAll(".ob-chips").forEach(function (group) {
+            if (group.id === "price-chips" && group.dataset.skipped === "1") return;
+            group.addEventListener("click", function (e) {
+              var btn = e.target.closest(".ob-chip");
+              if (!btn || btn.disabled) return;
+              group.querySelectorAll(".ob-chip").forEach(function (c) {
+                c.classList.remove("is-selected");
+              });
+              btn.classList.add("is-selected");
+            });
+          });
+        }
+        wireChips(document);
+
+        var skippedPrice = false;
+        document.getElementById("skip-price").addEventListener("click", function () {
+          skippedPrice = true;
+          var chips = document.getElementById("price-chips");
+          chips.dataset.skipped = "1";
+          chips.querySelectorAll(".ob-chip").forEach(function (c) {
+            c.classList.remove("is-selected");
+            c.disabled = true;
+          });
+          document.getElementById("price-note").hidden = false;
+        });
+
+        document.getElementById("to-campaign").addEventListener("click", function (e) {
+          e.preventDefault();
+          var selected = document.querySelector("#price-chips .ob-chip.is-selected");
+          var price = skippedPrice ? "" : selected ? selected.dataset.value : "";
+          var href = "onboarding-campaign.html?service=drain&city=Austin";
+          if (price) href += "&job=" + encodeURIComponent(price);
+          else href += "&job=skipped";
+          window.location.href = href;
+        });
+
+        var open = document.getElementById("advisor-open");
+        var dlg = document.getElementById("advisor-panel");
+        open.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          if (dlg.showModal) dlg.showModal();
+        });
+        document.getElementById("advisor-close").addEventListener("click", function () {
+          dlg.close();
+        });
+      })();
+    </script>
+  </body>
+</html>

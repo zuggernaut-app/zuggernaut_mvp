@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>URL hero preview — Zuggernaut</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="src/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="src/styles.css" />
+    <style>
+      .preview-banner {
+        margin: 0;
+        padding: 0.5rem 1rem;
+        font-size: 0.8125rem;
+        text-align: center;
+        color: var(--color-muted);
+        background: #f8fafc;
+        border-bottom: 1px solid var(--color-border);
+      }
+
+      .header-link {
+        font-size: 0.9375rem;
+        font-weight: 500;
+        color: var(--color-muted);
+        text-decoration: none;
+        padding: 0.35rem 0.5rem;
+        border-radius: 0.375rem;
+      }
+
+      .header-link:hover {
+        color: var(--color-text);
+        background: rgba(15, 23, 42, 0.04);
+      }
+
+      .header-link:focus-visible {
+        outline: 2px solid var(--color-accent);
+        outline-offset: 2px;
+      }
+
+      .site-header--url-hero {
+        position: relative;
+        z-index: 2;
+        background: transparent;
+        border-bottom: none;
+      }
+
+      .hero-url {
+        position: relative;
+        min-height: calc(100vh - 4rem);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: clamp(2rem, 6vw, 4rem) 0 clamp(3rem, 8vw, 5rem);
+        background: linear-gradient(180deg, #f7fbfa 0%, #ecfdf5 55%, #f0fdfa 100%);
+        overflow: hidden;
+      }
+
+      .hero-url__texture {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0.72;
+        background-image:
+          linear-gradient(rgba(13, 148, 136, 0.09) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(13, 148, 136, 0.09) 1px, transparent 1px),
+          radial-gradient(circle, rgba(13, 148, 136, 0.14) 1.5px, transparent 1.6px);
+        background-size:
+          56px 56px,
+          56px 56px,
+          28px 28px;
+        background-position:
+          0 0,
+          0 0,
+          14px 14px;
+      }
+
+      .hero-url__wash {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse 58% 48% at 8% 6%, rgba(10, 114, 105, 0.18) 0%, transparent 58%),
+          radial-gradient(ellipse 52% 44% at 92% 78%, rgba(20, 184, 166, 0.15) 0%, transparent 55%),
+          radial-gradient(ellipse 42% 38% at 72% 12%, rgba(13, 148, 136, 0.1) 0%, transparent 48%),
+          radial-gradient(ellipse 45% 35% at 18% 85%, rgba(13, 148, 136, 0.08) 0%, transparent 50%);
+      }
+
+      .hero-url__motif-wrap {
+        position: absolute;
+        left: 50%;
+        top: 42%;
+        transform: translate(-50%, -50%);
+        width: min(28rem, 70vw);
+        pointer-events: none;
+        z-index: 0;
+      }
+
+      .hero-url__motif {
+        width: 100%;
+        height: auto;
+        opacity: 0;
+        transform: translateY(1.75rem) scale(1.1);
+        animation: url-hero-motif-settle 1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      @keyframes url-hero-motif-settle {
+        to {
+          opacity: 0.022;
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .hero-url__motif {
+          animation: none;
+          opacity: 0.022;
+          transform: none;
+        }
+      }
+
+      .hero-url--compact {
+        min-height: auto;
+        padding: clamp(3rem, 7vw, 4.5rem) 0;
+      }
+
+      .hero-url__inner {
+        position: relative;
+        z-index: 1;
+        width: min(100% - 2rem, 52rem);
+        margin-inline: auto;
+        text-align: center;
+      }
+
+      .hero-url__title {
+        margin: 0 0 1rem;
+        font-size: clamp(1.875rem, 4.2vw, 2.875rem);
+        line-height: 1.1;
+        letter-spacing: -0.035em;
+        font-weight: 700;
+        color: var(--color-text);
+      }
+
+      @media (min-width: 720px) {
+        .hero-url__title {
+          white-space: nowrap;
+        }
+      }
+
+      .hero-url__sub {
+        margin: 0 auto 2.25rem;
+        max-width: 40rem;
+        font-size: clamp(1.0625rem, 2.2vw, 1.25rem);
+        line-height: 1.6;
+        color: #475569;
+      }
+
+      .hero-url__url-wrap {
+        position: relative;
+        max-width: 36rem;
+        margin-inline: auto;
+      }
+
+      .hero-url__url-wrap::before {
+        content: '';
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 120%;
+        height: 180%;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        z-index: 0;
+        background: radial-gradient(
+          ellipse 75% 65% at 50% 50%,
+          rgba(204, 251, 241, 0.65) 0%,
+          rgba(13, 148, 136, 0.12) 45%,
+          transparent 72%
+        );
+      }
+
+      .hero-url__url-wrap .url-bar,
+      .hero-url__url-wrap .url-bar__hint {
+        position: relative;
+        z-index: 1;
+      }
+
+      .hero-url__motif-bg {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .url-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        gap: 0.5rem;
+        max-width: 36rem;
+        margin: 0 auto;
+        padding: 0.35rem;
+        background: #ffffff;
+        border: 1px solid var(--color-border);
+        border-radius: 1rem;
+        box-shadow: var(--shadow), 0 0 0 1px rgba(13, 148, 136, 0.06);
+      }
+
+      .url-bar:focus-within {
+        border-color: rgba(13, 148, 136, 0.45);
+        box-shadow:
+          var(--shadow),
+          0 0 0 3px rgba(13, 148, 136, 0.12);
+      }
+
+      .url-bar__input {
+        flex: 1 1 12rem;
+        min-width: 0;
+        margin: 0;
+        padding: 0.85rem 1rem;
+        font: inherit;
+        font-size: 1rem;
+        border: none;
+        border-radius: 0.65rem;
+        background: transparent;
+        color: var(--color-text);
+      }
+
+      .url-bar__input::placeholder {
+        color: #94a3b8;
+      }
+
+      .url-bar__input:focus {
+        outline: none;
+      }
+
+      .url-bar__submit {
+        flex: 0 0 auto;
+        margin: 0;
+        padding: 0.85rem 1.35rem;
+        font: inherit;
+        font-size: 1rem;
+        font-weight: 600;
+        color: #fff;
+        background: var(--color-accent);
+        border: none;
+        border-radius: 0.65rem;
+        cursor: pointer;
+        transition: background 0.15s ease;
+      }
+
+      .url-bar__submit:hover {
+        background: var(--color-accent-hover);
+      }
+
+      .url-bar__submit:focus-visible {
+        outline: 2px solid var(--color-text);
+        outline-offset: 2px;
+      }
+
+      .url-bar__hint {
+        margin: 1rem auto 0;
+        max-width: 36rem;
+        font-size: 0.875rem;
+        color: var(--color-muted);
+        word-break: break-all;
+      }
+
+      .url-bar__hint[hidden] {
+        display: none;
+      }
+
+      .url-bar__hint code {
+        font-size: 0.8125rem;
+        background: var(--color-surface);
+        padding: 0.15rem 0.35rem;
+        border-radius: 0.25rem;
+      }
+
+      @media (max-width: 520px) {
+        .url-bar {
+          flex-direction: column;
+          padding: 0.5rem;
+        }
+
+        .url-bar__submit {
+          width: 100%;
+        }
+      }
+
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      .sections-below {
+        position: relative;
+        z-index: 1;
+        background: #fff;
+      }
+
+      .chapter {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: clamp(3.5rem, 8vw, 5.5rem) 0;
+      }
+
+      .chapter__inner {
+        width: min(100% - 2rem, 72rem);
+        margin-inline: auto;
+      }
+
+      .chapter__eyebrow {
+        margin: 0 0 0.5rem;
+        font-size: 0.75rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--color-accent);
+      }
+
+      .chapter__title {
+        margin: 0;
+        font-size: clamp(2rem, 4vw, 2.75rem);
+        line-height: 1.15;
+        letter-spacing: -0.03em;
+        color: var(--color-text);
+      }
+
+      .chapter--video {
+        background: #fff;
+        border-top: 1px solid var(--color-border);
+      }
+
+      .video-split {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+        gap: clamp(2rem, 5vw, 4rem);
+        align-items: center;
+      }
+
+      .video-split__copy {
+        display: flex;
+        flex-direction: column;
+        gap: 1.75rem;
+      }
+
+      .video-split__steps {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
+      }
+
+      .video-split__steps li {
+        padding: 0.75rem 1rem;
+        border-radius: 999px;
+        background: var(--color-surface);
+        border: 1px solid var(--color-border);
+        font-size: 0.9375rem;
+        font-weight: 600;
+        color: var(--color-text);
+      }
+
+      .video-frame {
+        position: relative;
+        aspect-ratio: 16 / 10;
+        border-radius: 2rem;
+        background: #0f172a;
+        box-shadow:
+          0 24px 64px rgba(15, 23, 42, 0.18),
+          0 0 0 1px rgba(15, 23, 42, 0.06);
+        overflow: hidden;
+      }
+
+      .video-frame__inner {
+        position: absolute;
+        inset: 0.75rem;
+        border-radius: 1.5rem;
+        background: linear-gradient(145deg, #1e293b 0%, #0f766e 100%);
+      }
+
+      .video-frame__play {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        width: 5rem;
+        height: 5rem;
+        border: 2px solid rgba(255, 255, 255, 0.35);
+        border-radius: 50%;
+        background: var(--color-accent);
+        color: #fff;
+        cursor: default;
+      }
+
+      .video-frame__play svg {
+        width: 1.6rem;
+        height: 1.6rem;
+        margin-left: 0.15rem;
+      }
+
+      .chapter--features {
+        background: #f1f5f9;
+      }
+
+      .features-head {
+        max-width: 28rem;
+        margin-bottom: 2rem;
+      }
+
+      .features-bento {
+        display: grid;
+        grid-template-columns: 1.1fr 1fr;
+        grid-template-rows: minmax(14rem, 1fr) minmax(14rem, 1fr);
+        gap: 1rem;
+        min-height: min(72vh, 36rem);
+      }
+
+      .feature-tile {
+        position: relative;
+        margin: 0;
+        border-radius: 1.5rem;
+        overflow: hidden;
+        background: #fff;
+        border: 1px solid var(--color-border);
+        box-shadow: var(--shadow);
+      }
+
+      .feature-tile--tall {
+        grid-row: span 2;
+      }
+
+      .feature-tile__media {
+        position: absolute;
+        inset: 0;
+        background: #e2e8f0;
+      }
+
+      .feature-tile--tall .feature-tile__media {
+        background: linear-gradient(180deg, #cbd5e1 0%, #94a3b8 100%);
+      }
+
+      .feature-tile:nth-child(2) .feature-tile__media {
+        background: linear-gradient(135deg, #ccfbf1 0%, #99f6e4 100%);
+      }
+
+      .feature-tile:nth-child(3) .feature-tile__media {
+        background: linear-gradient(135deg, #e0f2fe 0%, #7dd3fc 100%);
+      }
+
+      .feature-tile figcaption {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        margin: 0;
+        padding: 1.1rem 1.25rem;
+        font-size: clamp(1.2rem, 2vw, 1.5rem);
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--color-text);
+        background: rgba(255, 255, 255, 0.92);
+        border-top: 1px solid var(--color-border);
+      }
+
+      .chapter--owners {
+        background: linear-gradient(
+          160deg,
+          var(--color-accent-hover) 0%,
+          var(--color-accent) 45%,
+          var(--color-band-deep) 100%
+        );
+        color: #fff;
+      }
+
+      .chapter--owners .chapter__eyebrow {
+        color: rgba(255, 255, 255, 0.75);
+      }
+
+      .chapter--owners .chapter__title {
+        color: #fff;
+        text-align: center;
+        margin-bottom: 2.5rem;
+      }
+
+      .owners-scroller {
+        display: flex;
+        gap: 1.25rem;
+        justify-content: center;
+        flex-wrap: wrap;
+      }
+
+      .owner-card {
+        flex: 1 1 14rem;
+        max-width: 20rem;
+        margin: 0;
+        padding: 1rem 1rem 1.25rem;
+        border-radius: 1.75rem;
+        background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        backdrop-filter: blur(8px);
+        text-align: center;
+      }
+
+      .owner-card__photo {
+        width: 100%;
+        aspect-ratio: 3 / 4;
+        margin: 0 0 1rem;
+        border-radius: 1.25rem;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.35) 0%, rgba(255, 255, 255, 0.08) 100%);
+      }
+
+      .owner-card figcaption {
+        margin: 0;
+        font-size: 1.2rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: #fff;
+      }
+
+      .faq-strip {
+        padding: clamp(3rem, 6vw, 4.5rem) 0;
+        background: #fff;
+      }
+
+      @media (max-width: 900px) {
+        .chapter {
+          min-height: auto;
+        }
+
+        .video-split {
+          grid-template-columns: 1fr;
+        }
+
+        .video-split__copy {
+          text-align: center;
+          align-items: center;
+        }
+
+        .features-bento {
+          grid-template-columns: 1fr;
+          grid-template-rows: auto;
+          min-height: auto;
+        }
+
+        .feature-tile--tall {
+          grid-row: span 1;
+          min-height: 18rem;
+        }
+
+        .feature-tile {
+          min-height: 16rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <p class="preview-banner">
+      Local preview only — production homepage unchanged.
+      <a href="onboarding-index.html">Onboarding screens</a>
+    </p>
+
+    <header class="site-header site-header--url-hero">
+      <div class="container site-header__inner">
+        <a class="wordmark" href="#">
+          <img class="wordmark__logo" src="src/logo.svg" width="20" height="20" alt="" />
+          <span class="wordmark__text">Zuggernaut</span>
+        </a>
+        <div class="site-header__actions">
+          <a class="header-link" href="https://zuggernaut-mvp.web.app/login">Log in</a>
+          <a class="header-link" href="#url-hero-top" id="signup-focus">Sign up</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero-url" id="url-hero-top" aria-labelledby="url-hero-heading">
+        <div class="hero-url__motif-bg" aria-hidden="true">
+          <div class="hero-url__wash"></div>
+          <div class="hero-url__texture"></div>
+          <div class="hero-url__motif-wrap">
+            <svg
+              class="hero-url__motif"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <rect x="5" y="2.5" width="14" height="4" rx="2" fill="#0d9488" />
+              <rect x="5" y="10" width="14" height="4" rx="2" fill="#0d9488" transform="rotate(-9 12 12)" />
+              <rect x="5" y="17.5" width="14" height="4" rx="2" fill="#0d9488" />
+            </svg>
+          </div>
+        </div>
+
+        <div class="hero-url__inner">
+          <h1 class="hero-url__title" id="url-hero-heading">Easy Google Ads for your business.</h1>
+          <p class="hero-url__sub">
+            AI sets them up. A Google Ads expert checks them before they run.<br />
+            You focus on your business, and the leads come to you.
+          </p>
+
+          <div class="hero-url__url-wrap">
+            <form class="url-bar url-hero-form" action="#" method="get" novalidate>
+              <label class="visually-hidden" for="website-url">Your business website link</label>
+              <input
+                class="url-bar__input"
+                id="website-url"
+                name="url"
+                type="url"
+                inputmode="url"
+                autocomplete="url"
+                placeholder="Paste your business website link here"
+                required
+              />
+              <button class="url-bar__submit" type="submit">Start</button>
+            </form>
+            <p class="url-bar__hint" hidden></p>
+          </div>
+        </div>
+      </section>
+
+      <div class="sections-below">
+        <section class="chapter chapter--video" aria-labelledby="see-heading">
+          <div class="chapter__inner">
+            <div class="video-split">
+              <div class="video-split__copy">
+                <div>
+                  <p class="chapter__eyebrow">Watch</p>
+                  <h2 class="chapter__title" id="see-heading">See how easy it is.</h2>
+                </div>
+                <ol class="video-split__steps">
+                  <li>Paste your site</li>
+                  <li>Confirm a few choices</li>
+                  <li>An expert checks it</li>
+                </ol>
+              </div>
+              <div class="video-frame">
+                <div class="video-frame__inner" aria-hidden="true"></div>
+                <button class="video-frame__play" type="button" disabled aria-label="Play video, coming soon">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v14.72a1 1 0 0 0 1.5.86l11.04-7.36a1 1 0 0 0 0-1.72L9.5 4.28A1 1 0 0 0 8 5.14z"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="chapter chapter--features" aria-labelledby="get-heading">
+          <div class="chapter__inner">
+            <section class="features-head">
+              <p class="chapter__eyebrow">Product</p>
+              <h2 class="chapter__title" id="get-heading">What you get</h2>
+            </section>
+            <div class="features-bento">
+              <figure class="feature-tile feature-tile--tall">
+                <div class="feature-tile__media" aria-hidden="true"></div>
+                <figcaption>What you sell.</figcaption>
+              </figure>
+              <figure class="feature-tile">
+                <div class="feature-tile__media" aria-hidden="true"></div>
+                <figcaption>What a job is worth.</figcaption>
+              </figure>
+              <figure class="feature-tile">
+                <div class="feature-tile__media" aria-hidden="true"></div>
+                <figcaption>The ad.</figcaption>
+              </figure>
+            </div>
+          </div>
+        </section>
+
+        <section class="chapter chapter--owners" aria-labelledby="owners-heading">
+          <div class="chapter__inner">
+            <p class="chapter__eyebrow">Who it's for</p>
+            <h2 class="chapter__title" id="owners-heading">Built for owners like these.</h2>
+            <div class="owners-scroller">
+              <figure class="owner-card">
+                <div class="owner-card__photo" aria-hidden="true"></div>
+                <figcaption>Plumbing · Austin</figcaption>
+              </figure>
+              <figure class="owner-card">
+                <div class="owner-card__photo" aria-hidden="true"></div>
+                <figcaption>Cleaning · Dallas</figcaption>
+              </figure>
+              <figure class="owner-card">
+                <div class="owner-card__photo" aria-hidden="true"></div>
+                <figcaption>Dental · Houston</figcaption>
+              </figure>
+            </div>
+          </div>
+        </section>
+
+        <section class="faq-strip section section--alt" aria-labelledby="faq-heading">
+          <div class="container">
+            <div class="section__intro">
+              <div class="section__head">
+                <span class="motif motif--md" aria-hidden="true"><span></span><span></span><span></span></span>
+                <h2 id="faq-heading">Frequently asked questions</h2>
+              </div>
+            </div>
+            <div class="faq-list">
+              <details class="faq-item">
+                <summary>Do I need a Google Ads account?</summary>
+                <p>
+                  You can connect one during setup, or we help create one as part of onboarding. An operator
+                  handles account setup details.
+                </p>
+              </details>
+              <details class="faq-item">
+                <summary>What does "free until you press start" mean?</summary>
+                <p>
+                  We build and review your campaign at no charge. You only need an active subscription when
+                  you choose to turn ads on. Nothing spends while campaigns are paused.
+                </p>
+              </details>
+              <details class="faq-item">
+                <summary>How much will leads cost?</summary>
+                <p>
+                  It depends on your industry, location, and competition. US search campaigns average around
+                  $70 per lead industry-wide, with home services higher — but your results will vary. We do
+                  not guarantee a number of leads.
+                </p>
+              </details>
+              <details class="faq-item">
+                <summary>Can I pause anytime?</summary>
+                <p>Yes. Stopping a campaign means pause — your ads stop spending immediately.</p>
+              </details>
+              <details class="faq-item">
+                <summary>Who reviews my campaign?</summary>
+                <p>
+                  A real person on our team checks every campaign before you can start it. We do not launch
+                  ads without that review.
+                </p>
+              </details>
+              <details class="faq-item">
+                <summary>What types of campaigns do you run?</summary>
+                <p>
+                  Lead campaigns only — designed to get phone calls or form submissions, not both on the same
+                  campaign.
+                </p>
+              </details>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section
+        class="hero-url hero-url--compact"
+        id="url-hero-bottom"
+        aria-labelledby="url-hero-bottom-heading"
+      >
+        <div class="hero-url__motif-bg" aria-hidden="true">
+          <div class="hero-url__wash"></div>
+          <div class="hero-url__texture"></div>
+          <div class="hero-url__motif-wrap">
+            <svg
+              class="hero-url__motif"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <rect x="5" y="2.5" width="14" height="4" rx="2" fill="#0d9488" />
+              <rect x="5" y="10" width="14" height="4" rx="2" fill="#0d9488" transform="rotate(-9 12 12)" />
+              <rect x="5" y="17.5" width="14" height="4" rx="2" fill="#0d9488" />
+            </svg>
+          </div>
+        </div>
+
+        <div class="hero-url__inner">
+          <h2 class="hero-url__title" id="url-hero-bottom-heading">Easy Google Ads for your business.</h2>
+          <p class="hero-url__sub">
+            AI sets them up. A Google Ads expert checks them before they run.<br />
+            You focus on your business, and the leads come to you.
+          </p>
+
+          <div class="hero-url__url-wrap">
+            <form class="url-bar url-hero-form" action="#" method="get" novalidate>
+              <label class="visually-hidden" for="website-url-bottom">Your business website link</label>
+              <input
+                class="url-bar__input"
+                id="website-url-bottom"
+                name="url"
+                type="url"
+                inputmode="url"
+                autocomplete="url"
+                placeholder="Paste your business website link here"
+                required
+              />
+              <button class="url-bar__submit" type="submit">Start</button>
+            </form>
+            <p class="url-bar__hint" hidden></p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer site-footer--brand">
+      <div class="container site-footer__inner">
+        <div class="site-footer__grid">
+          <div class="site-footer__brand-col">
+            <a class="wordmark wordmark--footer" href="#">
+              <span class="motif motif--sm motif--light" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span class="wordmark__text">Zuggernaut</span>
+            </a>
+            <p class="site-footer__tagline">Google Ads lead campaigns for small businesses.</p>
+          </div>
+
+          <nav class="site-footer__nav" aria-label="Product">
+            <h3 class="site-footer__nav-title">Product</h3>
+            <ul class="site-footer__links">
+              <li><a href="#see-heading">See how easy it is</a></li>
+              <li><a href="#get-heading">What you get</a></li>
+              <li><a href="#owners-heading">Who it's for</a></li>
+              <li><a href="#faq-heading">FAQ</a></li>
+            </ul>
+          </nav>
+
+          <nav class="site-footer__nav" aria-label="Account">
+            <h3 class="site-footer__nav-title">Account</h3>
+            <ul class="site-footer__links">
+              <li><a href="#url-hero-bottom" id="footer-signup-focus">Sign up</a></li>
+              <li><a href="https://zuggernaut-mvp.web.app/login">Log in</a></li>
+            </ul>
+          </nav>
+        </div>
+
+        <div class="site-footer__bottom">
+          <p>&copy; 2026 Zuggernaut. Ad spend is paid directly to Google.</p>
+        </div>
+      </div>
+    </footer>
+
+    <div class="mobile-cta" aria-hidden="false">
+      <a class="btn btn--primary" href="#url-hero-top" id="mobile-cta-url">Start</a>
+    </div>
+
+    <script>
+      (function () {
+        const LOCAL_ONBOARDING = 'onboarding-collecting.html';
+        const APP_START = 'https://zuggernaut-mvp.web.app/start';
+        const topInput = document.getElementById('website-url');
+        const bottomInput = document.getElementById('website-url-bottom');
+
+        function normalizeUrl(raw) {
+          const trimmed = String(raw ?? '').trim();
+          if (!trimmed) return '';
+          if (/^https?:\/\//i.test(trimmed)) return trimmed;
+          return 'https://' + trimmed;
+        }
+
+        function focusInput(input, event) {
+          if (event) event.preventDefault();
+          if (!input) return;
+          input.focus({ preventScroll: false });
+          input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        document.getElementById('signup-focus')?.addEventListener('click', function (e) {
+          focusInput(topInput, e);
+        });
+        document.getElementById('footer-signup-focus')?.addEventListener('click', function (e) {
+          focusInput(bottomInput, e);
+        });
+        document.getElementById('mobile-cta-url')?.addEventListener('click', function (e) {
+          focusInput(topInput, e);
+        });
+
+        document.querySelectorAll('.url-hero-form').forEach(function (form) {
+          form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            const input = form.querySelector('.url-bar__input');
+            const hint = form.closest('.hero-url__url-wrap')?.querySelector('.url-bar__hint');
+            if (!input) return;
+            const normalized = normalizeUrl(input.value);
+            if (!normalized) {
+              input.focus();
+              return;
+            }
+            window.location.href =
+              LOCAL_ONBOARDING + '?url=' + encodeURIComponent(normalized);
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

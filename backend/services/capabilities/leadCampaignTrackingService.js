@@ -674,6 +674,20 @@ async function runCampaignStopWatchForBuildSlot(businessId, planId, slotKey) {
   }
 
   const spendAmount = metrics.costMicros / MICROS_PER_UNIT;
+  const lastCheckedAt = dataThroughAt;
+
+  await MarketingAiPlanBuild.updateOne(
+    { businessId, planId },
+    {
+      $set: {
+        [`slots.${slotKey}.stopWatchClicks`]: metrics.clicks,
+        [`slots.${slotKey}.stopWatchSpendAmount`]: spendAmount,
+        [`slots.${slotKey}.stopWatchCountedCallCount`]: callCounts.countedCalls,
+        [`slots.${slotKey}.stopWatchShorterCallCount`]: callCounts.shorterCalls,
+        [`slots.${slotKey}.lastCheckedAt`]: lastCheckedAt,
+      },
+    }
+  );
 
   const ownerJobMarkCount = countOwnerJobMarks(slotRow);
   if (ownerJobMarkCount > 0) {

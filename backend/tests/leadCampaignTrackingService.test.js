@@ -42,6 +42,10 @@ const {
   assertCampaignEnableNotBlockedByStopWatch,
   runCampaignStopWatchForBuildSlot,
 } = require('../services/capabilities/leadCampaignTrackingService');
+const {
+  stripMarketingAiPlanBuildForCustomer,
+  resolveAdminCampaignMonitoring,
+} = require('../services/capabilities/leadCampaignManagementService');
 
 describe('leadCampaignTrackingService', () => {
   it('marks form tracking passed only when the latest completed verification step succeeded', async () => {
@@ -549,5 +553,97 @@ describe('campaign watch mode', () => {
 
     const build = await mongoose.model('MarketingAiPlanBuild').findOne({ planId: plan._id }).lean();
     expect(getStopWatchReports(build.slots.recommended)).toHaveLength(0);
+  });
+
+  it('stores performance totals and lastCheckedAt on a quiet check without appending a report', async () => {
+    const { bc, plan } = await createBuiltSlot();
+    fetchCampaignClicksAndSpendSinceDate.mockResolvedValue({ clicks: 10, costMicros: 50_000_000 });
+    fetchCampaignCallReportCountsSince.mockResolvedValue({ countedCalls: 2, shorterCalls: 1 });
+
+    const outcome = await runCampaignStopWatchForBuildSlot(bc.businessId, plan._id, 'recommended');
+    expect(outcome.outcome).toBe('keep_running');
+
+    const build = await mongoose.model('MarketingAiPlanBuild').findOne({ planId: plan._id }).lean();
+    const slot = build.slots.recommended;
+    expect(getStopWatchReports(slot)).toHaveLength(0);
+    expect(slot.stopWatchClicks).toBe(10);
+    expect(slot.stopWatchSpendAmount).toBe(50);
+    expect(slot.stopWatchCountedCallCount).toBe(2);
+    expect(slot.stopWatchShorterCallCount).toBe(1);
+    expect(typeof slot.lastCheckedAt).toBe('string');
+  });
+
+  it('does not set lastCheckedAt before any check has run', async () => {
+    const { plan } = await createBuiltSlot();
+    const build = await mongoose.model('MarketingAiPlanBuild').findOne({ planId: plan._id }).lean();
+    expect(build.slots.recommended.lastCheckedAt).toBeUndefined();
+  });
+});
+
+describe('campaign performance report payloads', () => {
+  it('strips watch reports and thresholds from the customer build payload', () => {
+    const build = {
+      status: 'built',
+      slots: {
+        recommended: {
+          campaignResourceName: 'customers/1/campaigns/2',
+          stopWatchReports: [{ recommendation: 'stop_rule' }],
+          stopWatchPauseClaim: { at: '2026-01-01' },
+          stopWatchClickThreshold: 25,
+          stopWatchSpendThresholdAmount: 140,
+          stopWatchSpendAmount: 50,
+          stopWatchCountedCallCount: 0,
+          lastCheckedAt: '2026-01-02T00:00:00.000Z',
+        },
+      },
+    };
+    const stripped = stripMarketingAiPlanBuildForCustomer(build);
+    const slot = stripped.slots.recommended;
+    expect(slot.stopWatchReports).toBeUndefined();
+    expect(slot.stopWatchPauseClaim).toBeUndefined();
+    expect(slot.stopWatchClickThreshold).toBeUndefined();
+    expect(slot.stopWatchSpendThresholdAmount).toBeUndefined();
+    expect(slot.stopWatchSpendAmount).toBeUndefined();
+    expect(slot.lastCheckedAt).toBeUndefined();
+    expect(slot.campaignResourceName).toBe('customers/1/campaigns/2');
+  });
+
+  it('exposes stop reports on admin monitoring only', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const user = await User.create({ email: `perf-admin-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: user._id,
+      confirmedAt: new Date(),
+      businessName: 'Perf Admin Co',
+    });
+    getAdsCampaignLiveState.mockResolvedValue({ status: 'ENABLED' });
+    const build = {
+      businessId: bc.businessId,
+      status: 'built',
+      slots: {
+        recommended: {
+          campaignResourceName: 'customers/1/campaigns/9',
+          stopWatchSpendAmount: 80,
+          stopWatchCountedCallCount: 0,
+          lastCheckedAt: '2026-01-03T00:00:00.000Z',
+          stopWatchReports: [
+            {
+              recommendation: 'stop_rule',
+              dataThroughDay: '2026-01-02',
+              clicks: 30,
+              spendAmount: 80,
+              countedCallCount: 0,
+              shorterCallCount: 1,
+            },
+          ],
+        },
+      },
+    };
+    const monitoring = await resolveAdminCampaignMonitoring(bc.businessId, build);
+    expect(monitoring?.reports).toHaveLength(1);
+    expect(monitoring?.costPerCountedCall).toBeNull();
+    const stripped = stripMarketingAiPlanBuildForCustomer(build);
+    expect(stripped.slots.recommended.stopWatchReports).toBeUndefined();
   });
 });

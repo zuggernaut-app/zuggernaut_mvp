@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Create account — Zuggernaut preview</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="src/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="src/styles.css" />
+    <link rel="stylesheet" href="onboarding-preview.css" />
+  </head>
+  <body class="ob-shell">
+    <p class="ob-preview-banner">
+      Preview: <a href="onboarding-index.html">All onboarding screens</a> ·
+      <a href="onboarding-campaign.html">Back to ad plan</a>
+    </p>
+    <header class="ob-top">
+      <div class="ob-top__inner">
+        <a class="ob-wordmark" href="hero-url-preview.html">
+          <img src="src/logo.svg" alt="" width="20" height="20" />
+          Zuggernaut
+        </a>
+        <a class="ob-advisor" href="#" id="advisor-open">Talk to an advisor</a>
+      </div>
+      <div class="ob-progress">
+        <p class="ob-progress__label">Step 3 of 3 — Save your plan</p>
+        <div class="ob-progress__bar" aria-hidden="true">
+          <div class="ob-progress__fill" style="width: 100%"></div>
+        </div>
+      </div>
+    </header>
+    <main class="ob-main">
+      <h1 class="ob-title">Create your free account</h1>
+      <p class="ob-lead">
+        Save your business snapshot and ad plan. No card needed — payment only when you choose to launch in Google.
+      </p>
+
+      <div class="ob-account-card">
+        <button type="button" class="ob-google" disabled aria-disabled="true">
+          <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+            <path
+              fill="#EA4335"
+              d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+            />
+            <path
+              fill="#4285F4"
+              d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6.01c4.51-4.18 7.09-10.36 7.09-17.66z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+            />
+            <path
+              fill="#34A853"
+              d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6.01c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+            />
+          </svg>
+          Continue with Google
+        </button>
+
+        <form class="ob-form" id="account-form">
+          <label>
+            Email
+            <input type="email" name="email" autocomplete="email" required placeholder="you@yourbusiness.com" />
+          </label>
+          <label>
+            Mobile phone
+            <input type="tel" name="phone" autocomplete="tel" placeholder="(512) 555-0100" />
+          </label>
+          <label>
+            Password
+            <input type="password" name="password" autocomplete="new-password" required minlength="8" />
+          </label>
+          <label>
+            Confirm password
+            <input type="password" name="confirm" autocomplete="new-password" required minlength="8" />
+          </label>
+          <button type="submit" class="ob-btn ob-btn--primary" style="width: 100%; margin-top: 0.5rem">
+            Create account
+          </button>
+        </form>
+
+        <p class="ob-login">Already have an account? <a href="#">Log in</a></p>
+        <p class="ob-note" id="submit-note" hidden></p>
+      </div>
+    </main>
+    <dialog id="advisor-panel" style="max-width: 22rem; border-radius: 1rem; border: 1px solid #e2e8f0; padding: 1.25rem">
+      <p style="margin: 0 0 0.5rem; font-weight: 700">Talk to an advisor</p>
+      <p style="margin: 0 0 1rem; font-size: 0.9375rem; color: #475569">Preview only.</p>
+      <button type="button" class="ob-btn ob-btn--ghost" id="advisor-close">Close</button>
+    </dialog>
+    <script>
+      (function () {
+        document.getElementById("account-form").addEventListener("submit", function (e) {
+          e.preventDefault();
+          var fd = new FormData(e.target);
+          if (fd.get("password") !== fd.get("confirm")) {
+            var note = document.getElementById("submit-note");
+            note.hidden = false;
+            note.textContent = "Passwords don’t match (preview validation only).";
+            return;
+          }
+          var note = document.getElementById("submit-note");
+          note.hidden = false;
+          note.textContent =
+            "Preview: would create account and save plan — no API call. App route /start not built yet.";
+        });
+
+        var open = document.getElementById("advisor-open");
+        var dlg = document.getElementById("advisor-panel");
+        open.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          if (dlg.showModal) dlg.showModal();
+        });
+        document.getElementById("advisor-close").addEventListener("click", function () {
+          dlg.close();
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -29,6 +29,7 @@ const {
   assertCampaignEnableNotBlockedByStopWatch,
   lockCampaignStopWatchThresholdsForResource,
   CampaignStopWatchError,
+  getStopWatchReports,
 } = require('./leadCampaignTrackingService');
 const { resolveBlockedState } = require('./blockedStateResolver');
 const {
@@ -62,6 +63,171 @@ function parseOrderValueCapFromHint(raw) {
   if (!trimmed) return null;
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * @param {object | null | undefined} buildDoc
+ * @returns {{ slotKey: string, slotRow: object, campaignResourceName: string } | null}
+ */
+function findBuiltCampaignSlotOnPlanBuild(buildDoc) {
+  if (!buildDoc?.slots) {
+    return null;
+  }
+  for (const [slotKey, slotRow] of Object.entries(buildDoc.slots)) {
+    const campaignResourceName = String(slotRow?.campaignResourceName ?? '').trim();
+    if (campaignResourceName) {
+      return { slotKey, slotRow, campaignResourceName };
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {number | null | undefined} spendAmount
+ * @param {number | null | undefined} countedCallCount
+ * @returns {number | null}
+ */
+function costPerCountedCallFromTotals(spendAmount, countedCallCount) {
+  const counted = Number(countedCallCount ?? 0);
+  const spend = Number(spendAmount);
+  if (counted <= 0 || !Number.isFinite(spend)) {
+    return null;
+  }
+  return spend / counted;
+}
+
+/**
+ * @param {object | null | undefined} slotRow
+ * @param {string | null | undefined} liveStatus
+ */
+function leadCampaignPerformanceFromSlotRow(slotRow, liveStatus) {
+  if (!slotRow?.lastCheckedAt) {
+    return null;
+  }
+  const countedCallCount = Number(slotRow.stopWatchCountedCallCount ?? 0);
+  const spendAmount = slotRow.stopWatchSpendAmount;
+  return {
+    lastCheckedAt: slotRow.lastCheckedAt,
+    spendAmount: Number.isFinite(Number(spendAmount)) ? Number(spendAmount) : null,
+    countedCallCount,
+    costPerCountedCall: costPerCountedCallFromTotals(spendAmount, countedCallCount),
+    liveStatus: liveStatus ?? null,
+  };
+}
+
+const STOP_WATCH_CUSTOMER_STRIP_FIELDS = [
+  'stopWatchReports',
+  'stopWatchReport',
+  'stopWatchPauseClaim',
+  'stopWatchClickThreshold',
+  'stopWatchSpendThresholdAmount',
+  'stopWatchSpendThresholdLockedAt',
+  'stopWatchThresholdCrossedOnDay',
+  'stopWatchLearnedClickMinimum',
+  'stopWatchLearnedSpendMinimum',
+  'stopWatchLearnedJobMinimum',
+  'stopWatchJobLedger',
+  'stopWatchLiveStatusLines',
+  'stopWatchFirstEnabledAt',
+  'stopWatchShorterCallCount',
+  'stopWatchClicks',
+  'stopWatchSpendAmount',
+  'stopWatchCountedCallCount',
+  'lastCheckedAt',
+];
+
+/**
+ * @param {object | null | undefined} buildDoc
+ */
+function stripMarketingAiPlanBuildForCustomer(buildDoc) {
+  if (!buildDoc?.slots) {
+    return buildDoc;
+  }
+  const slots = {};
+  for (const [slotKey, slotRow] of Object.entries(buildDoc.slots)) {
+    if (!slotRow || typeof slotRow !== 'object') {
+      slots[slotKey] = slotRow;
+      continue;
+    }
+    const stripped = { ...slotRow };
+    for (const field of STOP_WATCH_CUSTOMER_STRIP_FIELDS) {
+      delete stripped[field];
+    }
+    slots[slotKey] = stripped;
+  }
+  return { ...buildDoc, slots };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId} businessId
+ * @param {object | null | undefined} buildDoc
+ */
+/**
+ * @param {import('mongoose').Types.ObjectId} businessId
+ * @param {object | null | undefined} buildDoc
+ */
+async function customerCampaignPerformancePayload(businessId, buildDoc) {
+  const match = findBuiltCampaignSlotOnPlanBuild(buildDoc);
+  if (!match) {
+    return { marketingAiPlanBuild: stripMarketingAiPlanBuildForCustomer(buildDoc), leadCampaignPerformance: null };
+  }
+  let liveStatus = null;
+  try {
+    const live = await getAdsCampaignLiveState({
+      businessId,
+      campaignResourceName: match.campaignResourceName,
+    });
+    liveStatus = live?.status ?? null;
+  } catch {
+    liveStatus = null;
+  }
+  return {
+    marketingAiPlanBuild: stripMarketingAiPlanBuildForCustomer(buildDoc),
+    leadCampaignPerformance: leadCampaignPerformanceFromSlotRow(match.slotRow, liveStatus),
+  };
+}
+
+/**
+ * @param {import('mongoose').Types.ObjectId} businessId
+ * @param {object | null | undefined} buildDoc
+ */
+async function resolveAdminCampaignMonitoring(businessId, buildDoc) {
+  const match = findBuiltCampaignSlotOnPlanBuild(buildDoc);
+  if (!match) {
+    return null;
+  }
+
+  let liveStatus = null;
+  try {
+    const live = await getAdsCampaignLiveState({
+      businessId,
+      campaignResourceName: match.campaignResourceName,
+    });
+    liveStatus = live?.status ?? null;
+  } catch {
+    liveStatus = null;
+  }
+
+  const { slotKey, slotRow } = match;
+  const countedCallCount = Number(slotRow.stopWatchCountedCallCount ?? 0);
+  const spendAmount = slotRow.stopWatchSpendAmount;
+  const lastCheckedAt = slotRow.lastCheckedAt ?? null;
+
+  return {
+    slotKey,
+    campaignResourceName: match.campaignResourceName,
+    clicks: slotRow.stopWatchClicks ?? null,
+    spendAmount: Number.isFinite(Number(spendAmount)) ? Number(spendAmount) : null,
+    countedCallCount,
+    shorterCallCount: slotRow.stopWatchShorterCallCount ?? null,
+    costPerCountedCall: costPerCountedCallFromTotals(spendAmount, countedCallCount),
+    lastCheckedAt,
+    liveStatus,
+    liveStatusLines: Array.isArray(slotRow.stopWatchLiveStatusLines)
+      ? slotRow.stopWatchLiveStatusLines
+      : [],
+    reports: getStopWatchReports(slotRow),
+  };
 }
 
 /**
@@ -308,6 +474,10 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
     }
     if (fresh.stopped) {
       const storedCurrency = marketingAiPlan?.accountCurrencyCode ?? currency;
+      const customerBuild = await customerCampaignPerformancePayload(
+        businessId,
+        marketingAiPlanBuild?.build ?? null
+      );
       return {
         businessId: businessId.toString(),
         currency: storedCurrency,
@@ -320,7 +490,8 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
         gbpSkippedAt: gbpSkippedAt ? gbpSkippedAt.toISOString() : null,
         marketingAiPlan,
         marketingPlanCustomerBlocked,
-        marketingAiPlanBuild: marketingAiPlanBuild?.build ?? null,
+        marketingAiPlanBuild: customerBuild.marketingAiPlanBuild,
+        leadCampaignPerformance: customerBuild.leadCampaignPerformance,
         marketingAiPlanStartGate,
         marketingAiPlanStartGateAvailable: false,
         stale: true,
@@ -366,6 +537,11 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
 
   const storedCurrency = marketingAiPlan?.accountCurrencyCode ?? currency;
 
+  const customerBuild = await customerCampaignPerformancePayload(
+    businessId,
+    marketingAiPlanBuild?.build ?? null
+  );
+
   return {
     businessId: businessId.toString(),
     currency: storedCurrency,
@@ -377,7 +553,8 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
     gbpSkippedAt: gbpSkippedAt ? gbpSkippedAt.toISOString() : null,
     marketingAiPlan,
     marketingPlanCustomerBlocked,
-    marketingAiPlanBuild: marketingAiPlanBuild?.build ?? null,
+    marketingAiPlanBuild: customerBuild.marketingAiPlanBuild,
+    leadCampaignPerformance: customerBuild.leadCampaignPerformance,
     marketingAiPlanStartGate,
     marketingAiPlanStartGateAvailable,
     slots,
@@ -757,6 +934,9 @@ async function reconcilePendingEnablesForBusiness(businessId) {
 module.exports = {
   assertCampaignAccess,
   getLeadCampaignDashboard,
+  stripMarketingAiPlanBuildForCustomer,
+  resolveAdminCampaignMonitoring,
+  findBuiltCampaignSlotOnPlanBuild,
   evaluateLeadCampaignStartGate,
   enableCampaignSlotForBusiness,
   pauseCampaignSlotForBusiness,

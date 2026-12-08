@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Collecting — Zuggernaut preview</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="src/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="src/styles.css" />
+    <link rel="stylesheet" href="onboarding-preview.css" />
+  </head>
+  <body class="ob-shell">
+    <p class="ob-preview-banner">
+      Preview: <a href="onboarding-index.html">All onboarding screens</a> ·
+      <a href="hero-url-preview.html">Homepage</a>
+    </p>
+    <header class="ob-top">
+      <div class="ob-top__inner">
+        <a class="ob-wordmark" href="hero-url-preview.html">
+          <img src="src/logo.svg" alt="" width="20" height="20" />
+          Zuggernaut
+        </a>
+        <a class="ob-advisor" href="#" id="advisor-open">Talk to an advisor</a>
+      </div>
+    </header>
+    <main class="ob-main ob-collect">
+      <svg
+        class="ob-motif ob-motif--animate"
+        viewBox="0 0 48 32"
+        aria-hidden="true"
+        role="img"
+      >
+        <rect class="ob-motif__bar" x="4" y="8" width="8" height="20" rx="2" />
+        <rect class="ob-motif__bar" x="20" y="4" width="8" height="24" rx="2" />
+        <rect class="ob-motif__bar" x="36" y="12" width="8" height="16" rx="2" />
+      </svg>
+      <p class="ob-collect__status">Collecting Business Intelligence</p>
+      <p class="ob-collect__sub" id="collect-url">Reading your website…</p>
+      <div class="ob-collect__cta">
+        <a class="ob-btn ob-btn--primary" id="continue-link" href="onboarding-snapshot.html"
+          >Continue to your snapshot</a
+        >
+      </div>
+    </main>
+    <dialog id="advisor-panel" style="max-width: 22rem; border-radius: 1rem; border: 1px solid #e2e8f0; padding: 1.25rem">
+      <p style="margin: 0 0 0.5rem; font-weight: 700">Talk to an advisor</p>
+      <p style="margin: 0 0 1rem; font-size: 0.9375rem; color: #475569">
+        Preview only — voice callback is not wired yet.
+      </p>
+      <button type="button" class="ob-btn ob-btn--ghost" id="advisor-close">Close</button>
+    </dialog>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var url = params.get("url") || "https://example.com";
+        var sub = document.getElementById("collect-url");
+        var link = document.getElementById("continue-link");
+        try {
+          var host = new URL(url).hostname.replace(/^www\./, "");
+          sub.textContent = host;
+        } catch (e) {
+          sub.textContent = url;
+        }
+        link.href = "onboarding-snapshot.html?url=" + encodeURIComponent(url);
+
+        var open = document.getElementById("advisor-open");
+        var close = document.getElementById("advisor-close");
+        var dlg = document.getElementById("advisor-panel");
+        open.addEventListener("click", function (e) {
+          e.preventDefault();
+          if (dlg.showModal) dlg.showModal();
+        });
+        close.addEventListener("click", function () {
+          dlg.close();
+        });
+
+        setTimeout(function () {
+          window.location.href = link.href;
+        }, 4000);
+      })();
+    </script>
+  </body>
+</html>

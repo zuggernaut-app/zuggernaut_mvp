@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Onboarding preview hub — Zuggernaut</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="src/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="src/styles.css" />
+    <link rel="stylesheet" href="onboarding-preview.css" />
+  </head>
+  <body class="ob-shell">
+    <p class="ob-preview-banner">
+      Local preview only — not deployed.
+      <a href="hero-url-preview.html">Homepage URL hero</a>
+    </p>
+    <header class="ob-top">
+      <div class="ob-top__inner">
+        <a class="ob-wordmark" href="hero-url-preview.html">
+          <img src="src/logo.svg" alt="" width="20" height="20" />
+          Zuggernaut
+        </a>
+      </div>
+    </header>
+    <main class="ob-main">
+      <h1 class="ob-title">Onboarding flow (preview)</h1>
+      <p class="ob-lead">
+        Click through the screens in order. Data is mocked; links carry a sample
+        <code>?url=</code> like the app would after Start.
+      </p>
+      <ul class="ob-stack" style="list-style: none; padding: 0">
+        <li class="ob-field">
+          <p class="ob-field__label" style="text-transform: none; letter-spacing: 0">1</p>
+          <a class="ob-btn ob-btn--primary" href="onboarding-collecting.html?url=https%3A%2F%2Fwww.rotorooter.com%2Faustin"
+            >Collecting → snapshot</a
+          >
+        </li>
+        <li class="ob-field">
+          <p class="ob-field__label" style="text-transform: none; letter-spacing: 0">2 (skip animation)</p>
+          <a class="ob-btn ob-btn--ghost" href="onboarding-snapshot.html?url=https%3A%2F%2Fwww.rotorooter.com%2Faustin"
+            >Business snapshot</a
+          >
+        </li>
+        <li class="ob-field">
+          <p class="ob-field__label" style="text-transform: none; letter-spacing: 0">3</p>
+          <a class="ob-btn ob-btn--ghost" href="onboarding-campaign.html">Campaign story</a>
+        </li>
+        <li class="ob-field">
+          <p class="ob-field__label" style="text-transform: none; letter-spacing: 0">4</p>
+          <a class="ob-btn ob-btn--ghost" href="onboarding-account.html">Create account</a>
+        </li>
+      </ul>
+    </main>
+  </body>
+</html>

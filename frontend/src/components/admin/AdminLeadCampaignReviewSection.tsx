@@ -36,6 +36,48 @@ function formatMicros(micros: number | undefined | null, currency?: string | nul
   return currency ? `${amount.toFixed(2)} ${currency}` : amount.toFixed(2)
 }
 
+type CampaignMonitoringReport = {
+  recommendation: string
+  dataThroughDay?: string
+  clicks?: number
+  spendAmount?: number
+  countedCallCount?: number
+  shorterCallCount?: number
+}
+
+type CampaignMonitoring = {
+  slotKey?: string
+  campaignResourceName?: string
+  clicks?: number | null
+  spendAmount?: number | null
+  countedCallCount?: number | null
+  shorterCallCount?: number | null
+  costPerCountedCall?: number | null
+  lastCheckedAt?: string | null
+  liveStatus?: string | null
+  liveStatusLines?: Array<{ status?: string; recordedAt?: string }>
+  reports?: CampaignMonitoringReport[]
+}
+
+function formatAmount(amount: number | null | undefined, currency = 'USD'): string {
+  if (amount == null || !Number.isFinite(amount)) return '—'
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2,
+    }).format(amount)
+  } catch {
+    return amount.toFixed(2)
+  }
+}
+
+function liveStatusLabel(status: string | null | undefined): string {
+  if (status === 'ENABLED') return 'On'
+  if (status === 'PAUSED') return 'Paused'
+  return status ?? '—'
+}
+
 const ITEM_REASONS = new Set(['ad_copy_off_brand', 'other', 'proof_line_weak'])
 
 function sendBackReasonsForPlan(
@@ -78,6 +120,7 @@ export function AdminLeadCampaignReviewSection({
       createdAt?: string
     }>
   >([])
+  const [campaignMonitoring, setCampaignMonitoring] = useState<CampaignMonitoring | null>(null)
   const [reasonBySlot, setReasonBySlot] = useState<Record<LeadCampaignSlotName, string>>({
     recommended: 'offer_not_clear',
     alternative: 'offer_not_clear',
@@ -128,6 +171,9 @@ export function AdminLeadCampaignReviewSection({
         alternative: data.leadCampaignSet?.alternative ?? null,
       })
       setNotifications(data.leadCampaignSet?.operatorNotifications ?? [])
+      setCampaignMonitoring(
+        (data as { campaignMonitoring?: CampaignMonitoring | null }).campaignMonitoring ?? null,
+      )
       setSendBackReasons(data.sendBackReasons ?? [])
       if (data.sendBackReasons?.[0]) {
         setReasonBySlot({
@@ -192,6 +238,8 @@ export function AdminLeadCampaignReviewSection({
   if (loading) {
     return <InlineLoading label="Loading lead campaigns…" />
   }
+
+  const disapprovalNotifications = notifications.filter((row) => row.type === 'ad_disapproved')
 
   const slotEntries = (['recommended', 'alternative'] as LeadCampaignSlotName[])
     .map((name) => ({ name, slot: slots[name] }))
@@ -471,11 +519,77 @@ export function AdminLeadCampaignReviewSection({
         </button>
       </div>
 
-      {notifications.length > 0 ? (
+      {campaignMonitoring?.campaignResourceName ? (
+        <article
+          style={{
+            border: '1px solid var(--color-border, #ddd)',
+            borderRadius: '8px',
+            padding: '1rem',
+          }}
+        >
+          <h3 style={{ marginTop: 0 }}>Campaign performance</h3>
+          {!campaignMonitoring.lastCheckedAt ? (
+            <p style={{ color: 'var(--color-muted)', margin: 0 }}>No check has been stored yet.</p>
+          ) : (
+            <>
+              <p style={{ margin: '0 0 0.75rem', fontSize: '0.9rem', color: 'var(--color-muted)' }}>
+                As of {campaignMonitoring.lastCheckedAt}
+              </p>
+              <dl style={{ margin: '0 0 1rem', fontSize: '0.95rem' }}>
+                <dt>Clicks</dt>
+                <dd>{campaignMonitoring.clicks ?? '—'}</dd>
+                <dt>Spend</dt>
+                <dd>{formatAmount(campaignMonitoring.spendAmount)}</dd>
+                <dt>Counted calls</dt>
+                <dd>{campaignMonitoring.countedCallCount ?? '—'}</dd>
+                <dt>Shorter calls</dt>
+                <dd>{campaignMonitoring.shorterCallCount ?? '—'}</dd>
+                <dt>Cost per counted call</dt>
+                <dd>
+                  {campaignMonitoring.costPerCountedCall != null
+                    ? formatAmount(campaignMonitoring.costPerCountedCall)
+                    : '—'}
+                </dd>
+                <dt>Campaign status</dt>
+                <dd>{liveStatusLabel(campaignMonitoring.liveStatus)}</dd>
+              </dl>
+              {(campaignMonitoring.liveStatusLines ?? []).length > 0 ? (
+                <div style={{ marginBottom: '1rem' }}>
+                  <h4 style={{ margin: '0 0 0.5rem' }}>On / off history</h4>
+                  <ul style={{ margin: 0, paddingLeft: '1.25rem', fontSize: '0.95rem' }}>
+                    {(campaignMonitoring.liveStatusLines ?? []).map((line) => (
+                      <li key={`${line.status}-${line.recordedAt}`}>
+                        {liveStatusLabel(line.status)} — {line.recordedAt ?? '—'}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              <h4 style={{ margin: '0 0 0.5rem' }}>Monitoring reports</h4>
+              {(campaignMonitoring.reports ?? []).length === 0 ? (
+                <p style={{ margin: 0, color: 'var(--color-muted)' }}>No rule has fired.</p>
+              ) : (
+                <ul style={{ margin: 0, paddingLeft: '1.25rem', fontSize: '0.95rem' }}>
+                  {(campaignMonitoring.reports ?? []).map((report) => (
+                    <li key={`${report.recommendation}-${report.dataThroughDay}`}>
+                      {report.recommendation} · data through {report.dataThroughDay ?? '—'} · clicks{' '}
+                      {report.clicks ?? '—'} · spend {formatAmount(report.spendAmount)} · counted
+                      calls {report.countedCallCount ?? '—'} · shorter calls{' '}
+                      {report.shorterCallCount ?? '—'}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </article>
+      ) : null}
+
+      {disapprovalNotifications.length > 0 ? (
         <div className="alert alert-info">
           <strong>Disapproval alerts</strong>
           <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.25rem' }}>
-            {notifications.map((row) => (
+            {disapprovalNotifications.map((row) => (
               <li key={`${row.slot}-${row.adResourceName}-${row.createdAt}`}>
                 {row.slot}: {row.policyTopic ?? 'policy issue'} — send back to regenerate
               </li>

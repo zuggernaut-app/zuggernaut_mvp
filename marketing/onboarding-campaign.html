@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Your ad plan — Zuggernaut preview</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="src/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="src/styles.css" />
+    <link rel="stylesheet" href="onboarding-preview.css" />
+  </head>
+  <body class="ob-shell">
+    <p class="ob-preview-banner">
+      Preview: <a href="onboarding-index.html">All onboarding screens</a> ·
+      <a href="onboarding-snapshot.html">Edit snapshot</a>
+    </p>
+    <header class="ob-top">
+      <div class="ob-top__inner">
+        <a class="ob-wordmark" href="hero-url-preview.html">
+          <img src="src/logo.svg" alt="" width="20" height="20" />
+          Zuggernaut
+        </a>
+        <a class="ob-advisor" href="#" id="advisor-open">Talk to an advisor</a>
+      </div>
+      <div class="ob-progress">
+        <p class="ob-progress__label">Step 2 of 3 — Your ad plan</p>
+        <div class="ob-progress__bar" aria-hidden="true">
+          <div class="ob-progress__fill" style="width: 66%"></div>
+        </div>
+      </div>
+    </header>
+    <main class="ob-main">
+      <h1 class="ob-title">Here’s what we’d run for you</h1>
+      <p class="ob-lead">
+        Plain-language preview for <strong id="plan-headline">drain cleaning in Austin</strong>. Numbers come from
+        Google’s keyword planner in the real product — these are sample values.
+      </p>
+
+      <div class="ob-story">
+        <p class="ob-stat">
+          <strong>People searching each month:</strong>
+          <span id="stat-searches">about 2,400</span> for terms like “drain cleaning Austin” and nearby phrases we’d
+          start with.
+        </p>
+        <p class="ob-stat ob-stat--accent" id="stat-budget-block">
+          <strong>Starting daily ad spend:</strong>
+          <span id="stat-budget">about $42/day</span> while Google learns which searches turn into calls — tuned to a
+          <span id="stat-job">$350</span> typical job and what you want to keep.
+        </p>
+        <p class="ob-stat" id="stat-budget-missing" hidden>
+          <strong>Daily ad spend:</strong> add a typical job price on the last screen to see a starter budget. We won’t
+          guess a dollar amount.
+        </p>
+        <p class="ob-stat">
+          <strong>What we’re aiming for:</strong> roughly <strong>3 clicks per day</strong> at first — enough signal
+          without overspending before we know what converts.
+        </p>
+        <p class="ob-stat">
+          <strong>Before anything runs:</strong> a Google Ads expert reviews your ads and settings. Nothing goes live
+          until you approve and add a card (later — not in this preview).
+        </p>
+        <p class="ob-stat ob-stat--muted">
+          Context: home-services leads often cost around <strong>$90</strong> each in the U.S. (industry reports vary).
+          Your market, offer, and website will change that — we’ll refine with real data after launch.
+        </p>
+      </div>
+
+      <div class="ob-actions">
+        <a class="ob-btn ob-btn--primary" href="onboarding-account.html">Save plan — create account</a>
+        <a class="ob-btn ob-btn--ghost" href="onboarding-snapshot.html">Back</a>
+      </div>
+    </main>
+    <dialog id="advisor-panel" style="max-width: 22rem; border-radius: 1rem; border: 1px solid #e2e8f0; padding: 1.25rem">
+      <p style="margin: 0 0 0.5rem; font-weight: 700">Talk to an advisor</p>
+      <p style="margin: 0 0 1rem; font-size: 0.9375rem; color: #475569">Preview only.</p>
+      <button type="button" class="ob-btn ob-btn--ghost" id="advisor-close">Close</button>
+    </dialog>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var job = params.get("job");
+        var skipped = job === "skipped" || !job;
+        var block = document.getElementById("stat-budget-block");
+        var missing = document.getElementById("stat-budget-missing");
+        if (skipped) {
+          block.hidden = true;
+          missing.hidden = false;
+        } else {
+          var n = parseInt(job, 10) || 350;
+          document.getElementById("stat-job").textContent = "$" + n.toLocaleString();
+          var daily = Math.max(10, Math.round((n * 0.12) / 1) );
+          if (n >= 350) daily = 42;
+          document.getElementById("stat-budget").textContent = "about $" + daily + "/day";
+        }
+
+        var open = document.getElementById("advisor-open");
+        var dlg = document.getElementById("advisor-panel");
+        open.addEventListener("click", function (e) {
+          e.preventDefault();
+          if (dlg.showModal) dlg.showModal();
+        });
+        document.getElementById("advisor-close").addEventListener("click", function () {
+          dlg.close();
+        });
+      })();
+    </script>
+  </body>
+</html>

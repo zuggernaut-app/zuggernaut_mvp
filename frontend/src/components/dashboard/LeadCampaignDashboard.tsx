@@ -12,14 +12,16 @@ import {
   type StartGateEvaluateHandoff,
   type StartGateEvaluateResponse,
 } from '../../api/leadCampaigns'
-import { getAdsCampaignPerformance, type CampaignPerformanceMetrics } from '../../api/adsPerformance'
 import { ErrorAlert } from '../feedback/ErrorAlert'
 import { InlineLoading } from '../feedback/InlineLoading'
 
-type SlotPerformance = {
-  metrics: CampaignPerformanceMetrics
-  source: string
-} | null
+type LeadCampaignPerformance = {
+  lastCheckedAt: string
+  spendAmount: number | null
+  countedCallCount: number
+  costPerCountedCall: number | null
+  liveStatus: string | null
+}
 
 function formatMicros(micros: number | null | undefined, currency = 'USD'): string {
   if (micros == null) return '—'
@@ -41,13 +43,8 @@ function blockedLabel(slot: LeadCampaignSlotState): string | null {
   return "We're working on it"
 }
 
-function formatCostPerResult(
-  costMicros: number,
-  results: number,
-  currency: string,
-): string {
-  if (results <= 0) return '—'
-  const amount = costMicros / 1_000_000 / results
+function formatSpendAmount(amount: number | null | undefined, currency: string): string {
+  if (amount == null || !Number.isFinite(amount)) return '—'
   try {
     return new Intl.NumberFormat(undefined, {
       style: 'currency',
@@ -59,8 +56,10 @@ function formatCostPerResult(
   }
 }
 
-function resultLabel(action: LeadCampaignSlotState['action']): string {
-  return action === 'calls' ? 'calls' : 'form leads'
+function campaignLiveLabel(status: string | null | undefined): string {
+  if (status === 'ENABLED') return 'On'
+  if (status === 'PAUSED') return 'Paused'
+  return status ?? 'Paused'
 }
 
 function reasonMessage(code: string): string {
@@ -94,10 +93,8 @@ export function LeadCampaignDashboard({
     recommended: LeadCampaignSlotState | null
     alternative: LeadCampaignSlotState | null
   }>({ recommended: null, alternative: null })
-  const [performance, setPerformance] = useState<{
-    recommended: SlotPerformance
-    alternative: SlotPerformance
-  }>({ recommended: null, alternative: null })
+  const [leadCampaignPerformance, setLeadCampaignPerformance] =
+    useState<LeadCampaignPerformance | null>(null)
   const [currency, setCurrency] = useState('USD')
   const [budgetFloorMicros, setBudgetFloorMicros] = useState<number | null>(null)
   const [budgetCeilingMicros, setBudgetCeilingMicros] = useState<number | null>(null)
@@ -156,15 +153,10 @@ export function LeadCampaignDashboard({
         setGateProposals(nextProposals)
       }
       setGateEvaluation(null)
-      try {
-        const perf = await getAdsCampaignPerformance(businessId)
-        setPerformance({
-          recommended: perf.performance.slots?.recommended ?? null,
-          alternative: perf.performance.slots?.alternative ?? null,
-        })
-      } catch {
-        setPerformance({ recommended: null, alternative: null })
-      }
+      setLeadCampaignPerformance(
+        (dashboard as { leadCampaignPerformance?: LeadCampaignPerformance | null })
+          .leadCampaignPerformance ?? null,
+      )
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
       else setError('Could not load campaigns.')
@@ -346,9 +338,34 @@ export function LeadCampaignDashboard({
         </section>
       ) : null}
 
+      {leadCampaignPerformance ? (
+        <section
+          style={{
+            border: '1px solid var(--color-border, #ddd)',
+            borderRadius: '8px',
+            padding: '1rem',
+          }}
+        >
+          <h2 style={{ marginTop: 0 }}>Campaign performance</h2>
+          <p style={{ margin: '0 0 0.35rem', fontSize: '0.9rem', color: 'var(--color-muted)' }}>
+            As of {leadCampaignPerformance.lastCheckedAt}
+          </p>
+          <p style={{ margin: '0 0 0.35rem' }}>
+            Spend: {formatSpendAmount(leadCampaignPerformance.spendAmount, currency)} · Counted calls:{' '}
+            {leadCampaignPerformance.countedCallCount} · Status:{' '}
+            {campaignLiveLabel(leadCampaignPerformance.liveStatus)}
+          </p>
+          {leadCampaignPerformance.costPerCountedCall != null ? (
+            <p style={{ margin: 0, color: 'var(--color-muted)' }}>
+              Cost per counted call:{' '}
+              {formatSpendAmount(leadCampaignPerformance.costPerCountedCall, currency)}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
       {entries.map(({ name, slot }) => {
         if (!slot) return null
-        const perf = performance[name]
         const blocked = blockedLabel(slot)
         const isEnabled = slot.liveStatus === 'ENABLED'
         const budgetMajor = budgetInputs[name]
@@ -409,13 +426,6 @@ export function LeadCampaignDashboard({
                   </span>
                 ) : null}
               </label>
-            ) : null}
-            {perf?.metrics ? (
-              <p style={{ margin: '0 0 0.75rem', fontSize: '0.9rem', color: 'var(--color-muted)' }}>
-                Last {perf.metrics.dateRangeDays} days: {perf.metrics.conversions}{' '}
-                {resultLabel(slot.action)}, cost per result{' '}
-                {formatCostPerResult(perf.metrics.costMicros, perf.metrics.conversions, currency)}
-              </p>
             ) : null}
             <div className="cluster" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
               {!slot.budgetConfirmedAt && !showStartGatePanel ? (

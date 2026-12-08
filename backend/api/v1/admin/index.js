@@ -25,6 +25,9 @@ const {
 const { getLeadCampaignSet } = require('../../../services/capabilities/leadCampaignSetService');
 const { refreshTrackingStatusForBusiness } = require('../../../services/capabilities/leadCampaignTrackingService');
 const {
+  resolveAdminCampaignMonitoring,
+} = require('../../../services/capabilities/leadCampaignManagementService');
+const {
   regenerateCampaignSlotAd,
   LeadCampaignRegenerationError,
   LeadCampaignImmutablePlanError,
@@ -528,12 +531,21 @@ router.get('/businesses/:businessId/lead-campaigns', async (req, res, next) => {
       return res.status(400).json({ error: 'validation_error', message: 'Invalid businessId' });
     }
     const { CAMPAIGN_SEND_BACK_REASONS } = require('../../../constants/leadCampaign');
+    const MarketingAiPlanBuild = mongoose.model('MarketingAiPlanBuild');
     const set = await getLeadCampaignSet(businessId);
     const tracking = await refreshTrackingStatusForBusiness(businessId);
+    const build = await MarketingAiPlanBuild.findOne({
+      businessId,
+      status: 'built',
+    })
+      .sort({ updatedAt: -1 })
+      .lean();
+    const campaignMonitoring = await resolveAdminCampaignMonitoring(businessId, build);
     return res.status(200).json({
       leadCampaignSet: set,
       tracking,
       sendBackReasons: CAMPAIGN_SEND_BACK_REASONS,
+      campaignMonitoring,
     });
   } catch (err) {
     return next(err);
