@@ -203,7 +203,12 @@ export function validateSignupRegisterForm(input: {
   websiteUrl: string
   password: string
   confirmPassword: string
+  termsAccepted?: boolean
 }): SignupRegisterResult {
+  if (input.termsAccepted === false) {
+    return { ok: false, message: 'You must accept the terms to continue.' }
+  }
+
   const basic = validateRegisterWithPasswordForm(
     input.email,
     '',

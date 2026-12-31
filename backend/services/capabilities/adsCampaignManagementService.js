@@ -20,6 +20,9 @@ const { isPlatformAdminUser } = require('../../api/v1/lib/platformAdminBusinessA
 
 const IntegrationArtifact = mongoose.model('IntegrationArtifact');
 const BusinessContext = mongoose.model('BusinessContext');
+const MarketingAiPlanBuild = mongoose.model('MarketingAiPlanBuild');
+
+const LEAD_PLAN_SLOT_KEYS = ['recommended', 'alternative'];
 const {
   assertCampaignEnableNotBlockedByStopWatch,
   lockCampaignStopWatchThresholdsForResource,
@@ -78,7 +81,33 @@ async function assertUserOwnsBusiness(userId, businessId) {
 
 /**
  * @param {import('mongoose').Types.ObjectId} businessId
+ * @param {string} campaignResourceName
  */
+async function assertMarketingPlanStopWatchAllowsEnable(businessId, campaignResourceName) {
+  const build = await MarketingAiPlanBuild.findOne({ businessId }).sort({ updatedAt: -1 }).lean();
+  if (!build?.slots || typeof build.slots !== 'object') {
+    return;
+  }
+  for (const slotKey of LEAD_PLAN_SLOT_KEYS) {
+    const slotRow = build.slots[slotKey];
+    if (!slotRow || slotRow.campaignResourceName !== campaignResourceName) {
+      continue;
+    }
+    const report = slotRow.stopWatchReport;
+    if (
+      report &&
+      report.recommendation === 'stop_rule' &&
+      report.pauseStatus === 'confirmed' &&
+      report.reviewStatus !== 'cleared'
+    ) {
+      throw new CampaignStopWatchError(
+        'Complete stop-watch review before enabling this campaign.',
+        'campaign_stop_watch_review_pending'
+      );
+    }
+  }
+}
+
 async function loadLatestCampaignArtifact(businessId) {
   return IntegrationArtifact.findOne({
     businessId,
@@ -238,6 +267,7 @@ async function enableCampaignForBusiness(userId, businessIdRaw) {
   );
 
   try {
+    await assertMarketingPlanStopWatchAllowsEnable(businessId, campaignResourceName);
     await assertCampaignEnableNotBlockedByStopWatch(businessId, campaignResourceName);
     await lockCampaignStopWatchThresholdsForResource(businessId, campaignResourceName);
   } catch (err) {

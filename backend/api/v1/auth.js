@@ -33,8 +33,11 @@ const { sendEmail } = require('../../lib/notifications/emailTransport');
 const { issueCsrfCookie } = require('../../lib/auth/csrf');
 const { requireAuth } = require('./middleware/requireAuth');
 const { createBusinessDraftForUser } = require('../../services/onboarding/businessDraftService');
-const { claimGuestSessionForUser, getGuestSession } = require('../../services/onboarding/guestStartService');
-const { startSignupScrape } = require('../../services/capabilities/leadCampaignScrapeService');
+const {
+  claimGuestSessionForUser,
+  getGuestSession,
+  tryAttachGuestSessionForExistingUser,
+} = require('../../services/onboarding/guestStartService');
 const { normalizeStartUrl } = require('../../services/scraper/staticScraper');
 const { createLogger } = require('../../lib/observability/logger');
 const registrationLogger = createLogger({ name: 'auth.registration' });
@@ -128,24 +131,6 @@ async function bootstrapRegistrationBusiness(user) {
   await BusinessContext.updateOne({ businessId }, { $set: update });
   await User.findByIdAndUpdate(user._id, { $set: { primaryBusinessId: businessId } });
 
-  if (websiteUrl) {
-    try {
-      await startSignupScrape(businessId, user._id, websiteUrl);
-    } catch (err) {
-      const errMessage = typeof err?.message === 'string' ? err.message.slice(0, 200) : undefined;
-      registrationLogger.warn(
-        {
-          businessId: String(businessId),
-          errName: err?.name,
-          errCode: err?.code,
-          errMessage,
-        },
-        'signup_scrape_start_failed',
-      );
-      // Signup scrape is best-effort; registration must still succeed.
-    }
-  }
-
   return businessId;
 }
 
@@ -161,6 +146,7 @@ router.post('/register', authWriteLimiter, async (req, res, next) => {
   const websiteRaw = typeof req.body?.websiteUrl === 'string' ? req.body.websiteUrl.trim() : '';
   const guestSessionToken =
     typeof req.body?.guestSessionToken === 'string' ? req.body.guestSessionToken.trim() : '';
+  const termsAccepted = req.body?.termsAccepted === true;
   const pwdRaw = typeof req.body?.password === 'string' ? req.body.password : '';
 
   if (!emailRaw) {
@@ -219,12 +205,46 @@ router.post('/register', authWriteLimiter, async (req, res, next) => {
 
     const primaryBusinessId = await bootstrapRegistrationBusiness(user);
 
+    let guestHandoff = null;
     if (guestSessionToken) {
-      await claimGuestSessionForUser({
+      if (!termsAccepted) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message: 'You must accept the terms to save your plan',
+        });
+      }
+      const claimResult = await claimGuestSessionForUser({
         token: guestSessionToken,
         userId: user._id,
         businessId: primaryBusinessId,
+        termsAccepted: true,
+        phone: phoneRaw,
+        email: emailRaw,
       });
+      if (!claimResult.claimed) {
+        guestHandoff = { status: 'preview_expired' };
+        if (termsAccepted) {
+          const termsAt = new Date();
+          await BusinessContext.updateOne(
+            { businessId: primaryBusinessId, userId: user._id },
+            {
+              $set: {
+                termsAcceptedAt: termsAt,
+                'intakeFieldSources.termsAcceptedAt': 'customer',
+              },
+            },
+          );
+        }
+        if (!websiteRaw) {
+          await User.findByIdAndUpdate(user._id, { $unset: { websiteUrl: 1 } });
+          await BusinessContext.updateOne(
+            { businessId: primaryBusinessId },
+            { $unset: { websiteUrl: 1 } },
+          );
+        }
+      } else {
+        guestHandoff = { status: 'claimed' };
+      }
     }
 
     attachSessionCookie(res, user);
@@ -237,6 +257,7 @@ router.post('/register', authWriteLimiter, async (req, res, next) => {
         primaryBusinessId,
         createdAt: user.createdAt,
       }),
+      ...(guestHandoff ? { guestHandoff } : {}),
     });
   } catch (err) {
     if (err?.code === 11000) {
@@ -259,6 +280,9 @@ router.post('/login', loginFailedLimiter, async (req, res, next) => {
   const emailRaw =
     typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const pwdRaw = typeof req.body?.password === 'string' ? req.body.password : '';
+  const guestSessionToken =
+    typeof req.body?.guestSessionToken === 'string' ? req.body.guestSessionToken.trim() : '';
+  const termsAccepted = req.body?.termsAccepted === true;
 
   const genericUnauthorized = () =>
     res.status(401).json({
@@ -284,15 +308,47 @@ router.post('/login', loginFailedLimiter, async (req, res, next) => {
 
     if (!passwordOk || !user) return genericUnauthorized();
 
+    let guestHandoff = null;
+    let primaryBusinessId = user.primaryBusinessId;
+    if (guestSessionToken) {
+      if (!termsAccepted) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message: 'You must accept the terms to save your plan',
+        });
+      }
+      let businessId = primaryBusinessId;
+      if (!businessId) {
+        businessId = await bootstrapRegistrationBusiness(user);
+        primaryBusinessId = businessId;
+      }
+      const attachResult = await tryAttachGuestSessionForExistingUser({
+        token: guestSessionToken,
+        userId: user._id,
+        businessId,
+        termsAccepted: true,
+        phone: typeof user.phone === 'string' ? user.phone : undefined,
+        email: user.email,
+      });
+      if (attachResult.attached) {
+        guestHandoff = { status: 'attached' };
+      } else if (attachResult.reason === 'preview_not_used') {
+        guestHandoff = { status: 'preview_not_used' };
+      } else if (attachResult.reason === 'preview_expired') {
+        guestHandoff = { status: 'preview_expired' };
+      }
+    }
+
     attachSessionCookie(res, user);
     return res.status(200).json({
       user: userResponse({
         _id: user._id,
         email: user.email,
         name: user.name,
-        primaryBusinessId: user.primaryBusinessId,
+        primaryBusinessId: primaryBusinessId ?? undefined,
         createdAt: user.createdAt,
       }),
+      ...(guestHandoff ? { guestHandoff } : {}),
     });
   } catch (err) {
     return next(err);
@@ -396,6 +452,83 @@ router.post('/password-reset/confirm', authWriteLimiter, async (req, res, next) 
       ok: true,
       message: 'Password updated. You can log in with your new password.',
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/signup-website', requireAuth, authWriteLimiter, async (req, res, next) => {
+  const websiteRaw = typeof req.body?.websiteUrl === 'string' ? req.body.websiteUrl.trim() : '';
+  const websiteCheck = validateOptionalHttpUrl(websiteRaw);
+  if (!websiteCheck.ok || !websiteCheck.value) {
+    return res.status(400).json({
+      error: 'validation_error',
+      message: 'A valid website URL is required',
+    });
+  }
+
+  try {
+    const user = await User.findById(req.user.id).lean();
+    if (!user?.primaryBusinessId) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: 'No business found for this account',
+      });
+    }
+
+    const websiteUrl = normalizeStartUrl(websiteCheck.value);
+    const ctx = await BusinessContext.findOne({
+      businessId: user.primaryBusinessId,
+      userId: user._id,
+    })
+      .select('intakeFieldSources signupCompletedAt termsAcceptedAt contactMethods')
+      .lean();
+
+    const intakeFieldSources = {
+      ...(ctx?.intakeFieldSources && typeof ctx.intakeFieldSources === 'object'
+        ? ctx.intakeFieldSources
+        : {}),
+      websiteUrl: 'customer',
+    };
+
+    const update = {
+      websiteUrl,
+      intakeFieldSources,
+    };
+
+    const emails =
+      ctx?.contactMethods?.emails && Array.isArray(ctx.contactMethods.emails)
+        ? ctx.contactMethods.emails
+        : [];
+    const phones =
+      ctx?.contactMethods?.phones && Array.isArray(ctx.contactMethods.phones)
+        ? ctx.contactMethods.phones
+        : [];
+    const hasEmail = Boolean(emails[0] && String(emails[0]).trim()) || Boolean(user.email);
+    const hasPhone =
+      Boolean(phones[0] && String(phones[0]).trim()) ||
+      Boolean(typeof user.phone === 'string' && user.phone.trim());
+    const hasTerms = Boolean(ctx?.termsAcceptedAt);
+
+    if (!ctx?.signupCompletedAt && hasTerms && hasEmail && hasPhone) {
+      const now = new Date();
+      update.signupCompletedAt = now;
+      if (!ctx?.termsAcceptedAt) {
+        update.termsAcceptedAt = now;
+        intakeFieldSources.termsAcceptedAt = 'customer';
+      }
+      intakeFieldSources.phone = intakeFieldSources.phone ?? 'customer';
+      intakeFieldSources.email = intakeFieldSources.email ?? 'customer';
+      update.intakeFieldSources = intakeFieldSources;
+    }
+
+    await BusinessContext.updateOne(
+      { businessId: user.primaryBusinessId, userId: user._id },
+      { $set: update },
+    );
+    await User.findByIdAndUpdate(user._id, { $set: { websiteUrl } });
+
+    return res.status(200).json({ ok: true, websiteUrl });
   } catch (err) {
     return next(err);
   }

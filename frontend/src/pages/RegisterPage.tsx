@@ -51,7 +51,7 @@ export function RegisterPage(): ReactElement {
     }
     setBusy(true)
     try {
-      const user = await register({
+      const { user } = await register({
         email: form.email,
         password: form.password,
         phone: form.phone,

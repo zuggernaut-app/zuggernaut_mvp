@@ -33,32 +33,47 @@ const SCRAPE_QUALITY = Object.freeze({
   NONE: 'none',
 });
 
-/**
- * Empty suggestion payload when scrape fails or user enters details manually.
- * @param {string} websiteUrl
- */
-function buildEmptyScrapeSuggestion(websiteUrl) {
-  let businessName = 'Your business';
-  try {
-    const host = new URL(websiteUrl).hostname.replace(/^www\./, '');
-    const part = host.split('.')[0] || 'business';
-    businessName = part.charAt(0).toUpperCase() + part.slice(1);
-  } catch {
-    /* keep default */
-  }
+/** Gate for guest confirm city suggestions — substring match on lowercased place text. */
+const GUEST_PREVIEW_CITY_REJECT_WORDS = Object.freeze([
+  'consultancy',
+  'software',
+  'services',
+  'implementations',
+  'onboarding',
+  'countries',
+  'worldwide',
+  'global',
+  'international',
+  'nationwide',
+  'remote',
+  'online',
+  'solutions',
+  'platform',
+]);
 
+/**
+ * Non-empty guest suggestion when scrape/model cannot produce hints.
+ * @param {{ scrapeFailed?: boolean }} [options]
+ */
+function buildGuestPreviewManualFallback(options = {}) {
   return {
-    businessName,
-    industry: null,
+    businessName: '',
     services: [],
     serviceAreas: [],
-    contactMethods: null,
-    goals: null,
-    differentiators: null,
-    orderValueHint: null,
-    scrapeQuality: SCRAPE_QUALITY.NONE,
+    howBuyersContact: '',
+    orderValueHint: '',
     manualFallback: true,
+    ...(options.scrapeFailed ? { scrapeFailed: true } : {}),
   };
+}
+
+/**
+ * Empty suggestion when no pages were read (guest) or as normalize fallback base.
+ * @param {string} _websiteUrl
+ * @param {{ scrapeFailed?: boolean }} [options]
+ */
+function buildEmptyScrapeSuggestion(_websiteUrl, options = {}) {
+  return buildGuestPreviewManualFallback(options);
 }
 
 module.exports = {
@@ -66,5 +81,7 @@ module.exports = {
   BUSINESS_CONTEXT_CONFIRM_REQUIRED,
   SCRAPE_TERMINAL_STATUSES,
   SCRAPE_QUALITY,
+  GUEST_PREVIEW_CITY_REJECT_WORDS,
+  buildGuestPreviewManualFallback,
   buildEmptyScrapeSuggestion,
 };

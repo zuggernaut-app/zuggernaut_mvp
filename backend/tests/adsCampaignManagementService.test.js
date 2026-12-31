@@ -8,6 +8,9 @@ const {
   updateBudgetForBusiness,
   AdsCampaignManagementError,
 } = require('../services/capabilities/adsCampaignManagementService');
+const {
+  enableCampaignSlotForBusiness,
+} = require('../services/capabilities/leadCampaignManagementService');
 
 jest.mock('../services/integrations/googleAdsCampaignClient', () => ({
   enableAdsCampaign: jest.fn(),
@@ -216,5 +219,24 @@ describe('adsCampaignManagementService', () => {
     });
     expect(result.outcome).toBe('paused');
     expect(result.status).toBe('PAUSED');
+  });
+
+  it('enableCampaignSlotForBusiness refuses customers who do not own the business', async () => {
+    const User = mongoose.model('User');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const owner = await User.create({ email: `owner-slot-${Date.now()}@test.com` });
+    const stranger = await User.create({ email: `stranger-slot-${Date.now()}@test.com` });
+    const bc = await BusinessContext.create({
+      userId: owner._id,
+      factCheckCompletedAt: new Date(),
+    });
+
+    await expect(
+      enableCampaignSlotForBusiness(
+        stranger._id.toString(),
+        bc.businessId.toString(),
+        'recommended',
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_CAMPAIGN_FORBIDDEN' });
   });
 });

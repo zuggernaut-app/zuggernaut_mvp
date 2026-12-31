@@ -43,6 +43,12 @@ vi.mock('../api/auth', () => ({
   authLogout: vi.fn().mockResolvedValue({ ok: true }),
 }))
 
+vi.mock('../components/dashboard/LeadCampaignDashboard', () => ({
+  LeadCampaignDashboard: ({ businessId }: { businessId: string }) => (
+    <div data-testid="lead-dashboard">{businessId}</div>
+  ),
+}))
+
 function renderHome(): ReturnType<typeof render> {
   return render(
     <MemoryRouter>
@@ -53,6 +59,10 @@ function renderHome(): ReturnType<typeof render> {
             <Route
               path="/signup/business-details"
               element={<div data-testid="signup-details-target">details</div>}
+            />
+            <Route
+              path="/signup/website"
+              element={<div data-testid="signup-website-target">website</div>}
             />
             <Route
               path="/onboarding/accounts"
@@ -138,49 +148,11 @@ describe('HomePage', () => {
     expect(await screen.findByRole('heading', { name: /^thank you$/i })).toBeInTheDocument()
     expect(screen.queryByTestId('accounts-target')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /change your answers/i })).not.toBeInTheDocument()
-    expect(screen.queryByText(/have your website open/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/your business website and the phone/i)).toBeInTheDocument()
     expect(screen.getByText(/plan for about 30 minutes/i)).toBeInTheDocument()
   })
 
-  it('shows website call-prep line on signup thank-you when a website is saved', async () => {
-    hoisted.mockListBusinessContexts.mockResolvedValue({
-      businessContexts: [
-        {
-          businessId: TEST_IDS.business,
-          userId: TEST_IDS.user,
-          websiteUrl: 'https://example.com',
-          businessName: 'Acme',
-          industry: null,
-          services: [],
-          serviceAreas: [],
-          contactMethods: null,
-          audienceSignals: null,
-          goals: null,
-          differentiators: null,
-          orderValueHint: null,
-          thankYouUrls: [],
-          uvp: null,
-          competitorLandscape: null,
-          businessScope: null,
-          valueComplexity: null,
-          budgetTier: null,
-          susoVersion: 0,
-          susoVersionUpdatedAt: null,
-          confirmedAt: null,
-          accountLinksCompletedAt: null,
-          questionsCompletedAt: null,
-          signupCompletedAt: '2026-01-01T00:00:00.000Z',
-        },
-      ],
-    })
-    seedSession({ userId: TEST_IDS.user, businessId: TEST_IDS.business })
-
-    renderHome()
-
-    expect(await screen.findByText(/have your website open/i)).toBeInTheDocument()
-  })
-
-  it('redirects to business details when signup is not complete', async () => {
+  it('redirects to website question when no website is saved', async () => {
     hoisted.mockListBusinessContexts.mockResolvedValue({
       businessContexts: [
         {
@@ -214,10 +186,47 @@ describe('HomePage', () => {
 
     renderHome()
 
+    expect(await screen.findByTestId('signup-website-target')).toBeInTheDocument()
+  })
+
+  it('redirects to business details when signup is not complete but website is saved', async () => {
+    hoisted.mockListBusinessContexts.mockResolvedValue({
+      businessContexts: [
+        {
+          businessId: TEST_IDS.business,
+          userId: TEST_IDS.user,
+          websiteUrl: 'https://example.com',
+          businessName: 'Acme',
+          industry: null,
+          services: [],
+          serviceAreas: [],
+          contactMethods: null,
+          audienceSignals: null,
+          goals: null,
+          differentiators: null,
+          orderValueHint: null,
+          thankYouUrls: [],
+          uvp: null,
+          competitorLandscape: null,
+          businessScope: null,
+          valueComplexity: null,
+          budgetTier: null,
+          susoVersion: 0,
+          susoVersionUpdatedAt: null,
+          confirmedAt: null,
+          accountLinksCompletedAt: null,
+          questionsCompletedAt: null,
+        },
+      ],
+    })
+    seedSession({ userId: TEST_IDS.user, businessId: TEST_IDS.business })
+
+    renderHome()
+
     expect(await screen.findByTestId('signup-details-target')).toBeInTheDocument()
   })
 
-  it('redirects to business details when account links are complete but signup is not', async () => {
+  it('redirects to website question when account links are complete but website is missing', async () => {
     hoisted.mockListBusinessContexts.mockResolvedValue({
       businessContexts: [
         {
@@ -251,7 +260,7 @@ describe('HomePage', () => {
 
     renderHome()
 
-    expect(await screen.findByTestId('signup-details-target')).toBeInTheDocument()
+    expect(await screen.findByTestId('signup-website-target')).toBeInTheDocument()
   })
 
   it('shows campaign dashboard when lead campaigns exist', async () => {
@@ -300,7 +309,7 @@ describe('HomePage', () => {
     renderHome()
 
     expect(await screen.findByRole('heading', { name: /acme/i })).toBeInTheDocument()
-    expect(await screen.findByRole('heading', { name: /recommended/i })).toBeInTheDocument()
+    expect(await screen.findByTestId('lead-dashboard')).toHaveTextContent(TEST_IDS.business)
   })
 
   it('shows waiting message when intake is complete', async () => {
@@ -475,5 +484,88 @@ describe('HomePage', () => {
     await waitFor(() => {
       expect(listBusinessContexts).toHaveBeenCalled()
     })
+  })
+
+  it('opens the dashboard when a guest owner has a built plan and setup call confirmed', async () => {
+    hoisted.mockListBusinessContexts.mockResolvedValue({
+      businessContexts: [
+        {
+          businessId: TEST_IDS.business,
+          userId: TEST_IDS.user,
+          websiteUrl: 'https://example.com',
+          businessName: 'Guest Co',
+          industry: null,
+          services: ['Plumbing'],
+          serviceAreas: ['Austin, TX'],
+          contactMethods: null,
+          audienceSignals: null,
+          goals: null,
+          differentiators: null,
+          orderValueHint: null,
+          thankYouUrls: [],
+          uvp: null,
+          competitorLandscape: null,
+          businessScope: null,
+          valueComplexity: null,
+          budgetTier: null,
+          susoVersion: 0,
+          susoVersionUpdatedAt: null,
+          confirmedAt: null,
+          accountLinksCompletedAt: null,
+          questionsCompletedAt: null,
+          signupCompletedAt: '2026-01-01T00:00:00.000Z',
+          setupCallConfirmedAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    })
+    hoisted.mockGetLeadCampaignDashboard.mockResolvedValue({
+      businessId: TEST_IDS.business,
+      slots: { recommended: null, alternative: null },
+      marketingAiPlanBuild: { planId: 'plan-abc' },
+    })
+    seedSession({ userId: TEST_IDS.user, businessId: TEST_IDS.business })
+
+    renderHome()
+
+    expect(await screen.findByTestId('lead-dashboard')).toHaveTextContent(TEST_IDS.business)
+    expect(hoisted.mockGetLeadCampaignDashboard).toHaveBeenCalled()
+  })
+
+  it('shows working on it on thank-you when signup is complete without setup call confirmation', async () => {
+    hoisted.mockListBusinessContexts.mockResolvedValue({
+      businessContexts: [
+        {
+          businessId: TEST_IDS.business,
+          userId: TEST_IDS.user,
+          websiteUrl: 'https://example.com',
+          businessName: 'Acme',
+          industry: null,
+          services: [],
+          serviceAreas: [],
+          contactMethods: null,
+          audienceSignals: null,
+          goals: null,
+          differentiators: null,
+          orderValueHint: null,
+          thankYouUrls: [],
+          uvp: null,
+          competitorLandscape: null,
+          businessScope: null,
+          valueComplexity: null,
+          budgetTier: null,
+          susoVersion: 0,
+          susoVersionUpdatedAt: null,
+          confirmedAt: null,
+          accountLinksCompletedAt: null,
+          questionsCompletedAt: null,
+          signupCompletedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    seedSession({ userId: TEST_IDS.user, businessId: TEST_IDS.business })
+
+    renderHome()
+
+    expect(await screen.findByText(/we're working on it/i)).toBeInTheDocument()
   })
 })

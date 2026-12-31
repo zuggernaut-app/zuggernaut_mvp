@@ -6,10 +6,6 @@ const {
   normalizeSignupAccountCurrency,
   isIsoCountryCode,
 } = require('../../constants/signupAccount');
-const {
-  prepareSignupScrapeForWebsiteUrlChange,
-  startSignupScrape,
-} = require('../capabilities/leadCampaignScrapeService');
 const { createLogger } = require('../../lib/observability/logger');
 
 const logger = createLogger({ name: 'customerSignupDetails' });
@@ -196,11 +192,6 @@ async function completeCustomerSignupDetails(doc, userId, body) {
     }
   }
 
-  const previousWebsite =
-    typeof doc.websiteUrl === 'string' && doc.websiteUrl.trim()
-      ? normalizeStartUrl(doc.websiteUrl)
-      : '';
-
   const now = new Date();
   const intakeFieldSources = {
     ...(doc.intakeFieldSources && typeof doc.intakeFieldSources === 'object'
@@ -239,30 +230,6 @@ async function completeCustomerSignupDetails(doc, userId, body) {
   }
 
   await doc.save();
-
-  if (!hasNoWebsite && normalizedWebsite) {
-    if (previousWebsite && previousWebsite !== normalizedWebsite) {
-      await prepareSignupScrapeForWebsiteUrlChange({
-        businessId: doc.businessId,
-        previousWebsiteUrl: previousWebsite,
-        nextWebsiteUrl: normalizedWebsite,
-      });
-    }
-
-    try {
-      await startSignupScrape(doc.businessId, userId, normalizedWebsite);
-    } catch (err) {
-      logger.warn(
-        {
-          businessId: String(doc.businessId),
-          errName: err?.name,
-          errCode: err?.code,
-          errMessage: typeof err?.message === 'string' ? err.message.slice(0, 200) : undefined,
-        },
-        'customer_signup_details_scrape_start_failed',
-      );
-    }
-  }
 
   return { ok: true, doc };
 }

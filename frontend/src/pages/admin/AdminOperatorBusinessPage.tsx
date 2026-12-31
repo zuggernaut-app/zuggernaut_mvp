@@ -50,6 +50,43 @@ function displayLine(value: string | null | undefined, empty = 'Not entered yet'
   return t || empty
 }
 
+/** Labels guest intake provenance for operator review (five answers only). */
+export function intakeSourceLabel(
+  sources: OperatorCallContext['intakeFieldSources'],
+  fieldKey: string,
+  displayValue: string,
+): string | null {
+  if (!displayValue.trim()) return null
+  const src = sources[fieldKey]
+  if (src === 'customer') return 'Confirmed by owner'
+  if (src === 'ai_guess') return 'Site guess'
+  return null
+}
+
+function IntakeSourceSuffix({ label }: { label: string | null }): ReactElement | null {
+  if (!label) return null
+  return <span className="text-muted"> ({label})</span>
+}
+
+function PreviewCitiesFromSignup({ cities }: { cities: string[] }): ReactElement {
+  return (
+  <div style={{ marginTop: '0.75rem' }}>
+    <h3 style={{ marginTop: 0, fontSize: '1rem' }}>
+      Cities from the preview (not confirmed places)
+    </h3>
+    {cities.length > 0 ? (
+      <ul style={{ margin: 0, paddingLeft: '1.25rem' }}>
+        {cities.map((city) => (
+          <li key={city}>{city}</li>
+        ))}
+      </ul>
+    ) : (
+      <p style={{ margin: 0 }}>None were saved.</p>
+    )}
+  </div>
+  )
+}
+
 export function AdminOperatorBusinessPage(): ReactElement {
   const { businessId = '' } = useParams()
   const [context, setContext] = useState<OperatorCallContext | null>(null)
@@ -279,7 +316,16 @@ export function AdminOperatorBusinessPage(): ReactElement {
               <h2>Customer answers</h2>
               <dl style={{ margin: 0 }}>
                 <dt>Business name</dt>
-                <dd>{displayLine(context.businessName)}</dd>
+                <dd>
+                  {displayLine(context.businessName)}
+                  <IntakeSourceSuffix
+                    label={intakeSourceLabel(
+                      context.intakeFieldSources,
+                      'businessName',
+                      context.businessName ?? '',
+                    )}
+                  />
+                </dd>
                 <dt>Country</dt>
                 <dd>{displayLine(context.businessCountry)}</dd>
                 <dt>Currency</dt>
@@ -289,24 +335,62 @@ export function AdminOperatorBusinessPage(): ReactElement {
                 <dt>Website</dt>
                 <dd>{context.websiteUrl?.trim() ? context.websiteUrl : 'No website'}</dd>
                 <dt>What they sell</dt>
-                <dd>{context.services.length ? context.services.join(', ') : 'Not entered yet'}</dd>
+                <dd>
+                  {context.services.length ? context.services.join(', ') : 'Not entered yet'}
+                  <IntakeSourceSuffix
+                    label={intakeSourceLabel(
+                      context.intakeFieldSources,
+                      'services',
+                      context.services.join(', '),
+                    )}
+                  />
+                </dd>
                 <dt>Who buys today</dt>
                 <dd>{displayLine(context.whoBuysToday)}</dd>
                 <dt>Where they serve</dt>
-                <dd>{context.serviceAreas.length ? context.serviceAreas.join(', ') : 'Not entered yet'}</dd>
+                <dd>
+                  {context.serviceAreas.length ? context.serviceAreas.join(', ') : 'Not entered yet'}
+                  <IntakeSourceSuffix
+                    label={intakeSourceLabel(
+                      context.intakeFieldSources,
+                      'serviceAreas',
+                      context.serviceAreas.join(', '),
+                    )}
+                  />
+                </dd>
                 <dt>How buyers get in touch</dt>
-                <dd>{displayLine(context.howBuyersContact)}</dd>
+                <dd>
+                  {displayLine(context.howBuyersContact)}
+                  <IntakeSourceSuffix
+                    label={intakeSourceLabel(
+                      context.intakeFieldSources,
+                      'howBuyersContact',
+                      context.howBuyersContact ?? '',
+                    )}
+                  />
+                </dd>
                 <dt>Typical order value</dt>
                 <dd>
                   {context.typicalOrderValue != null
                     ? String(context.typicalOrderValue)
                     : displayLine(context.orderValueHint)}
+                  <IntakeSourceSuffix
+                    label={intakeSourceLabel(
+                      context.intakeFieldSources,
+                      'orderValueHint',
+                      context.typicalOrderValue != null
+                        ? String(context.typicalOrderValue)
+                        : (context.orderValueHint ?? ''),
+                    )}
+                  />
                 </dd>
                 <dt>Business hours</dt>
                 <dd>
                   {context.businessHours.trim() ? context.businessHours : 'Not entered yet'}
                 </dd>
               </dl>
+
+              <PreviewCitiesFromSignup cities={context.previewCities} />
 
               <h3 style={{ marginTop: '1.25rem' }}>Fetched website</h3>
               {context.signupScrape.fetched ? (
@@ -527,6 +611,7 @@ export function AdminOperatorBusinessPage(): ReactElement {
                     Where they serve (comma-separated)
                     <input name="serviceAreas" defaultValue={context.serviceAreas.join(', ')} />
                   </label>
+                  <PreviewCitiesFromSignup cities={context.previewCities} />
                   <label>Who buys <input name="whoBuysToday" defaultValue={context.whoBuysToday ?? ''} /></label>
                   <label>How contact <input name="howBuyersContact" defaultValue={context.howBuyersContact ?? ''} /></label>
                   <label>

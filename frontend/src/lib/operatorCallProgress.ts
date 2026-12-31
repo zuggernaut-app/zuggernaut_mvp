@@ -75,6 +75,8 @@ function contextForOperatorPosition(source: OperatorPositionSource): OperatorCal
     websiteUrl: source.websiteUrl,
     services: [],
     serviceAreas: [],
+    previewCities: [],
+    intakeFieldSources: {},
     whoBuysToday: null,
     howBuyersContact: null,
     orderValueHint: null,

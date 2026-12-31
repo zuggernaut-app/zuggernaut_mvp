@@ -198,6 +198,104 @@ describe('/api/v1/auth', () => {
       .expect(403);
   });
 
+  it('guest register with claim sets signupCompletedAt', async () => {
+    const mongoose = require('mongoose');
+    const GuestStartSession = mongoose.model('GuestStartSession');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const token = 'auth-guest-claim-token';
+    await GuestStartSession.create({
+      token,
+      websiteUrl: 'https://guest-claim.example.com',
+      scrapeStatus: 'SUCCEEDED',
+      expiresAt: new Date(Date.now() + 60_000),
+      suggested: { services: ['Plumbing'], serviceAreas: ['Austin, TX'] },
+      clientSnapshot: { primaryOffer: 'Plumbing', serviceArea: 'Austin, TX' },
+    });
+
+    const res = await request(app)
+      .post('/api/v1/auth/register')
+      .send({
+        email: 'guest_claim_reg@example.com',
+        password: TEST_PASSWORD_DEFAULT,
+        phone: TEST_PHONE_DEFAULT,
+        guestSessionToken: token,
+        termsAccepted: true,
+        websiteUrl: 'https://guest-claim.example.com',
+      })
+      .expect(201);
+
+    expect(res.body.guestHandoff).toEqual({ status: 'claimed' });
+
+    const ctx = await BusinessContext.findOne({
+      businessId: res.body.user.primaryBusinessId,
+    }).lean();
+    expect(ctx.signupCompletedAt).toBeTruthy();
+    expect(ctx.previewCities).toEqual(['Austin, TX']);
+  });
+
+  it('login attaches guest preview when business has no name or signup', async () => {
+    const mongoose = require('mongoose');
+    const GuestStartSession = mongoose.model('GuestStartSession');
+    const BusinessContext = mongoose.model('BusinessContext');
+    const email = 'login_attach@example.com';
+
+    const reg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({
+        email,
+        password: TEST_PASSWORD_DEFAULT,
+        phone: TEST_PHONE_DEFAULT,
+        ...signupRegisterPayload(),
+      })
+      .expect(201);
+
+    const token = 'login-attach-guest-token';
+    await GuestStartSession.create({
+      token,
+      websiteUrl: 'https://login-attach.example.com',
+      scrapeStatus: 'SUCCEEDED',
+      expiresAt: new Date(Date.now() + 60_000),
+      suggested: { businessName: 'Attach Co', services: ['HVAC'], serviceAreas: ['Dallas, TX'] },
+      clientSnapshot: { businessName: 'Attach Co', primaryOffer: 'HVAC', serviceArea: 'Dallas, TX' },
+    });
+
+    const loginRes = await request(app)
+      .post('/api/v1/auth/login')
+      .send({
+        email,
+        password: TEST_PASSWORD_DEFAULT,
+        guestSessionToken: token,
+        termsAccepted: true,
+      })
+      .expect(200);
+
+    expect(loginRes.body.guestHandoff).toEqual({ status: 'attached' });
+
+    const ctx = await BusinessContext.findOne({
+      businessId: reg.body.user.primaryBusinessId,
+    }).lean();
+    expect(ctx.businessName).toBe('Attach Co');
+    expect(ctx.signupCompletedAt).toBeTruthy();
+  });
+
+  it('register still creates an account when the guest preview session is missing', async () => {
+    const email = 'preview_expired_register@example.com';
+    const res = await request(app)
+      .post('/api/v1/auth/register')
+      .send({
+        email,
+        password: TEST_PASSWORD_DEFAULT,
+        phone: TEST_PHONE_DEFAULT,
+        websiteUrl: 'https://expired-preview.example.com',
+        guestSessionToken: 'missing-guest-token',
+        termsAccepted: true,
+      })
+      .expect(201);
+
+    expect(res.body.guestHandoff).toEqual({ status: 'preview_expired' });
+    expect(res.body.user.primaryBusinessId).toMatch(/^[a-f0-9]{24}$/);
+  });
+
   it('GET /auth/csrf issues CSRF cookie and token', async () => {
     const res = await request(app).get('/api/v1/auth/csrf').expect(200);
     expect(typeof res.body.csrfToken).toBe('string');
@@ -207,5 +305,41 @@ describe('/api/v1/auth', () => {
     const csrfCookie = setCookie.find((c) => c.startsWith('zugg_csrf='));
     expect(csrfCookie).toBeDefined();
     expect(csrfCookie).toMatch(/SameSite=Lax/i);
+  });
+});
+
+describe('completeCustomerSignupDetails', () => {
+  it('does not start the official signup scrape', async () => {
+    const mongoose = require('mongoose');
+    const { completeCustomerSignupDetails } = require('../services/onboarding/customerSignupDetailsService');
+    const scrapeSvc = require('../services/capabilities/leadCampaignScrapeService');
+    const staticScraper = require('../services/scraper/staticScraper');
+    const spy = jest.spyOn(scrapeSvc, 'startSignupScrape').mockResolvedValue(undefined);
+    jest.spyOn(staticScraper, 'runStaticScrape').mockResolvedValue({
+      pages: [{ url: 'https://example.com', status: 200, text: 'hello' }],
+      blockReasons: [],
+    });
+
+    const BusinessContext = mongoose.model('BusinessContext');
+    const User = mongoose.model('User');
+    const user = await User.create({
+      email: `details_noscrape_${Date.now()}@example.com`,
+      phone: TEST_PHONE_DEFAULT,
+      passwordHash: 'x',
+    });
+    const doc = await BusinessContext.create({
+      userId: user._id,
+      websiteUrl: 'https://example.com',
+    });
+
+    const result = await completeCustomerSignupDetails(doc, user._id, {
+      businessName: 'Acme Co',
+      websiteUrl: 'https://example.com',
+      termsAccepted: true,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
   });
 });

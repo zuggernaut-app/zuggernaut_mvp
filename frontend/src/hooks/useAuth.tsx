@@ -8,7 +8,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import type { RegisterBody } from '../api/auth'
+import type { GuestHandoffDto, LoginBody, RegisterBody } from '../api/auth'
 import { authLogin, authLogout, authMe, authRegister } from '../api/auth'
 import { clearCsrfToken, ensureCsrfCookie, setOnUnauthorizedHandler } from '../api/client'
 import { useNavigate } from 'react-router-dom'
@@ -27,8 +27,8 @@ export type AuthContextValue = {
   user: UserDto | null
   loading: boolean
   sessionExpiredRedirect: boolean
-  register: (body: RegisterBody) => Promise<UserDto>
-  login: (email: string, password: string) => Promise<UserDto>
+  register: (body: RegisterBody) => Promise<{ user: UserDto; guestHandoff?: GuestHandoffDto }>
+  login: (body: LoginBody) => Promise<{ user: UserDto; guestHandoff?: GuestHandoffDto }>
   logout: () => Promise<void>
 }
 
@@ -122,17 +122,17 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactElemen
     setUser(res.user)
     setStoredUserId(res.user.id)
     setSessionExpiredRedirect(false)
-    return res.user
+    return { user: res.user, guestHandoff: res.guestHandoff }
   }, [])
 
-  const login = useCallback(async (email: string, password: string) => {
-    const res = await authLogin({ email, password })
+  const login = useCallback(async (body: LoginBody) => {
+    const res = await authLogin(body)
     await ensureCsrfCookie(true)
     reconcileOnboardingDraftsForSession(res.user.id)
     setUser(res.user)
     setStoredUserId(res.user.id)
     setSessionExpiredRedirect(false)
-    return res.user
+    return { user: res.user, guestHandoff: res.guestHandoff }
   }, [])
 
   const logout = useCallback(async () => {

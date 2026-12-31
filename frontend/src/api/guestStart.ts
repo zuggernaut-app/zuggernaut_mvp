@@ -1,10 +1,20 @@
 import { apiRequest } from './client'
 
+export type GuestSuggested = {
+  businessName?: string
+  services?: string[] | string
+  serviceAreas?: string[] | string
+  howBuyersContact?: string
+  orderValueHint?: string
+  manualFallback?: boolean
+  scrapeFailed?: boolean
+}
+
 export type GuestStartSessionDto = {
   sessionToken: string
   websiteUrl: string
   scrapeStatus: string
-  suggested: Record<string, unknown> | null
+  suggested: GuestSuggested | null
   clientSnapshot: Record<string, unknown> | null
   ready: boolean
 }

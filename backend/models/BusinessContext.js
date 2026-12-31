@@ -40,6 +40,8 @@ const businessContextSchema = new mongoose.Schema(
     industry: { type: String, trim: true },
     services: [{ type: String, trim: true }],
     serviceAreas: [{ type: String, trim: true }],
+    /** Cities seen during guest demo preview — not ad locations until confirmed separately. */
+    previewCities: [{ type: String, trim: true }],
     contactMethods: { type: mongoose.Schema.Types.Mixed, default: undefined },
     audienceSignals: { type: mongoose.Schema.Types.Mixed, default: undefined },
     goals: { type: mongoose.Schema.Types.Mixed, default: undefined },

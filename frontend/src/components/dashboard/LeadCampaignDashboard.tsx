@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import { ApiError } from '../../api/client'
 import {
   confirmLeadCampaignBudget,
+  enableLeadCampaignSlot,
   evaluateLeadCampaignStartGate,
   getLeadCampaignDashboard,
   pauseLeadCampaignSlot,
@@ -80,11 +81,13 @@ function reasonMessage(code: string): string {
 interface LeadCampaignDashboardProps {
   businessId: string
   onStartGateHandoff?: (handoff: StartGateEvaluateHandoff) => void
+  startHandoffBusy?: boolean
 }
 
 export function LeadCampaignDashboard({
   businessId,
   onStartGateHandoff,
+  startHandoffBusy = false,
 }: LeadCampaignDashboardProps): ReactElement {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -330,8 +333,13 @@ export function LeadCampaignDashboard({
               {gateEvaluateBusy ? 'Checking…' : 'Continue'}
             </button>
             {gateEvaluation?.startAllowed ? (
-              <button type="button" className="btn btn-primary" onClick={onContinueStartFlow}>
-                Next step
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={startHandoffBusy || !onStartGateHandoff}
+                onClick={onContinueStartFlow}
+              >
+                {startHandoffBusy ? 'Starting…' : 'Next step'}
               </button>
             ) : null}
           </div>
@@ -396,15 +404,17 @@ export function LeadCampaignDashboard({
             <p style={{ margin: '0 0 0.5rem' }}>
               Budget: {formatMicros(slot.amountMicros ?? slot.committedBudgetMicros, currency)}
             </p>
-            {recommendedBudgetLabel || recommendedBudgetMicros != null ? (
+            {recommendedBudgetLabel ? (
+              <p style={{ margin: '0 0 0.5rem', color: 'var(--color-muted)' }}>
+                Recommended budget: <strong>{recommendedBudgetLabel}</strong>
+              </p>
+            ) : recommendedBudgetMicros != null ? (
               <p style={{ margin: '0 0 0.5rem', color: 'var(--color-muted)' }}>
                 Recommended budget:{' '}
-                {recommendedBudgetLabel
-                  ? recommendedBudgetLabel
-                  : formatMicros(recommendedBudgetMicros, currency)}
+                <strong>{formatMicros(recommendedBudgetMicros, currency)}</strong>
               </p>
             ) : null}
-            {!slot.budgetConfirmedAt && !showStartGatePanel ? (
+            {!slot.budgetConfirmedAt ? (
               <label style={{ display: 'block', marginBottom: '0.75rem' }}>
                 <span style={{ display: 'block', marginBottom: '0.25rem' }}>
                   Daily budget ({currency})
@@ -428,7 +438,7 @@ export function LeadCampaignDashboard({
               </label>
             ) : null}
             <div className="cluster" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
-              {!slot.budgetConfirmedAt && !showStartGatePanel ? (
+              {!slot.budgetConfirmedAt ? (
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -442,10 +452,17 @@ export function LeadCampaignDashboard({
                   Confirm budget
                 </button>
               ) : null}
-              {!isEnabled && slot.reviewStatus === 'approved' ? (
-                <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--color-muted)' }}>
-                  An operator will start this campaign after review.
-                </p>
+              {!isEnabled && slot.reviewStatus === 'approved' && slot.budgetConfirmedAt ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busySlot === name}
+                  onClick={() =>
+                    void runSlotAction(name, () => enableLeadCampaignSlot(businessId, name))
+                  }
+                >
+                  Start campaign
+                </button>
               ) : null}
               {isEnabled ? (
                 <button

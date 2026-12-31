@@ -6,7 +6,9 @@ import { HomePage } from '../pages/HomePage'
 import { RegisterPage } from '../pages/RegisterPage'
 import { StartFlowPage } from '../pages/StartFlowPage'
 import { CustomerSignupDetailsPage } from '../pages/CustomerSignupDetailsPage'
+import { SignupWebsitePage } from '../pages/SignupWebsitePage'
 import { LoginPage } from '../pages/LoginPage'
+import { TermsPage } from '../pages/TermsPage'
 import { RequestPasswordResetPage } from '../pages/RequestPasswordResetPage'
 import { PasswordResetPage } from '../pages/PasswordResetPage'
 import { BillingPage } from '../pages/BillingPage'
@@ -46,7 +48,16 @@ export function AppRoutes(): ReactElement {
           </RequireAuth>
         }
       />
+      <Route
+        path="/signup/website"
+        element={
+          <RequireAuth>
+            <SignupWebsitePage />
+          </RequireAuth>
+        }
+      />
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/terms" element={<TermsPage />} />
       <Route path="/password-reset/request" element={<RequestPasswordResetPage />} />
       <Route path="/password-reset" element={<PasswordResetPage />} />
       <Route

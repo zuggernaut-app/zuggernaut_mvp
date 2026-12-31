@@ -82,6 +82,22 @@ const SETUP_CALL_REQUIRED_OPERATOR_SOURCES = [
   'howBuyersContact',
 ];
 
+function readOperatorCallWorkflow(doc) {
+  return doc?.operatorCallWorkflow && typeof doc.operatorCallWorkflow === 'object'
+    ? doc.operatorCallWorkflow
+    : {};
+}
+
+function fiveAnswersReadyForSetupCall(doc) {
+  const sources = doc?.intakeFieldSources ?? {};
+  if (SETUP_CALL_REQUIRED_OPERATOR_SOURCES.every((field) => sources[field] === 'operator')) {
+    return true;
+  }
+  const wf = readOperatorCallWorkflow(doc);
+  const stepSavedAt = wf.stepSavedAt && typeof wf.stepSavedAt === 'object' ? wf.stepSavedAt : {};
+  return Boolean(stepSavedAt.call_business_answers);
+}
+
 const NEXT_BUYER_STEPS = Object.freeze([
   'call_back',
   'quote',
@@ -255,17 +271,57 @@ async function applyCustomerFactCheck(businessId, corrections) {
  * @param {import('mongoose').Types.ObjectId | string} businessId
  * @param {object} body
  */
+async function runKeywordLookupAndPlanWrite(businessId) {
+  const {
+    findSetupCallConfirmedFactVersion,
+    scrapePagesForBoundRun,
+    buildMeasuredKeywordLookupSeedResult,
+  } = require('./businessFactVersionService');
+  const { resolveKeywordLookupWithIdeas } = require('./adsAutoCampaignService');
+  const { generateImmutableMarketingAiPlan } = require('./leadCampaignRegenerationService');
+  const { createLogger } = require('../../lib/observability/logger');
+  const log = createLogger({ name: 'leadCampaignOperator' });
+
+  const bc = await BusinessContext.findOne({ businessId })
+    .select('factVersions setupCallBoundScrapeRunId businessName +rawScrapeOutput')
+    .lean();
+  const confirmed = findSetupCallConfirmedFactVersion(bc);
+  if (!confirmed) {
+    return;
+  }
+  const pages = scrapePagesForBoundRun(bc?.rawScrapeOutput, bc?.setupCallBoundScrapeRunId);
+  const seedResult = await buildMeasuredKeywordLookupSeedResult(
+    confirmed,
+    pages,
+    bc?.businessName ?? '',
+  );
+  try {
+    await resolveKeywordLookupWithIdeas(seedResult, { businessId });
+  } catch (err) {
+    log.warn(
+      { businessId: String(businessId), errMessage: err?.message },
+      'setup_call_keyword_lookup_failed',
+    );
+  }
+  try {
+    await generateImmutableMarketingAiPlan(businessId);
+  } catch (err) {
+    log.warn(
+      { businessId: String(businessId), errMessage: err?.message },
+      'setup_call_plan_write_failed',
+    );
+  }
+}
+
 async function recordSetupCallConfirmation(businessId, body) {
   const doc = await loadBusinessForOperator(businessId);
   const sources = { ...(doc.intakeFieldSources ?? {}) };
 
-  for (const field of SETUP_CALL_REQUIRED_OPERATOR_SOURCES) {
-    if (sources[field] !== 'operator') {
-      throw new LeadCampaignOperatorError(
-        'All five answers must be operator-reviewed before recording the confirmation call.',
-        'validation_error'
-      );
-    }
+  if (!fiveAnswersReadyForSetupCall(doc)) {
+    throw new LeadCampaignOperatorError(
+      'All five answers must be operator-reviewed before recording the confirmation call.',
+      'validation_error'
+    );
   }
 
   const callFacts = readOperatorCallWorkflowFields(doc);
@@ -397,6 +453,7 @@ async function recordSetupCallConfirmation(businessId, body) {
   );
 
   const saved = updated ?? doc;
+  await runKeywordLookupAndPlanWrite(saved.businessId ?? businessId);
   return {
     businessId: saved.businessId.toString(),
     setupCallConfirmedAt: saved.setupCallConfirmedAt ?? setupCallConfirmedAt,

@@ -240,6 +240,11 @@ async function getOperatorCallContext(businessId) {
     websiteUrl: doc.websiteUrl ?? null,
     services: doc.services ?? [],
     serviceAreas: doc.serviceAreas ?? [],
+    previewCities: Array.isArray(doc.previewCities) ? doc.previewCities : [],
+    intakeFieldSources:
+      doc.intakeFieldSources && typeof doc.intakeFieldSources === 'object'
+        ? { ...doc.intakeFieldSources }
+        : {},
     whoBuysToday: doc.whoBuysToday ?? null,
     howBuyersContact: doc.howBuyersContact ?? null,
     orderValueHint: doc.orderValueHint ?? null,
@@ -689,6 +694,32 @@ async function saveCallBusinessAnswers(businessId, body) {
     businessHours: savedHours,
     typicalOrderValue,
   });
+
+  const sources = { ...(doc.intakeFieldSources ?? {}) };
+  if (Array.isArray(body.services) || (typeof body.services === 'string' && body.services.trim())) {
+    sources.services = 'operator';
+  }
+  if (
+    Array.isArray(body.serviceAreas) ||
+    (typeof body.serviceAreas === 'string' && body.serviceAreas.trim())
+  ) {
+    sources.serviceAreas = 'operator';
+  }
+  if (typeof body.whoBuysToday === 'string' && body.whoBuysToday.trim()) {
+    sources.whoBuysToday = 'operator';
+  }
+  if (typeof body.howBuyersContact === 'string' && body.howBuyersContact.trim()) {
+    sources.howBuyersContact = 'operator';
+  }
+  if (
+    body.orderValueHint !== undefined &&
+    body.orderValueHint !== null &&
+    body.orderValueUnknown !== true
+  ) {
+    sources.orderValueHint = 'operator';
+  }
+  doc.intakeFieldSources = sources;
+
   markStepSaved(wf, 'call_business_answers');
   setOperatorCallWorkflow(doc, wf);
   await doc.save();
@@ -1038,17 +1069,24 @@ async function clearOperatorFollowUp(businessId, note) {
  * @param {import('mongoose').Types.ObjectId | string} businessId
  * @param {object} body
  */
+function fiveAnswersReadyForSetupCall(doc) {
+  const sources = doc?.intakeFieldSources ?? {};
+  if (SETUP_CALL_REQUIRED_OPERATOR_SOURCES.every((field) => sources[field] === 'operator')) {
+    return true;
+  }
+  const wf = getWorkflow(doc);
+  return Boolean(wf.stepSavedAt && wf.stepSavedAt.call_business_answers);
+}
+
 async function recordSetupCallConfirmation(businessId, body) {
   const doc = await loadBusinessForOperator(businessId);
   const sources = { ...(doc.intakeFieldSources ?? {}) };
 
-  for (const field of SETUP_CALL_REQUIRED_OPERATOR_SOURCES) {
-    if (sources[field] !== 'operator') {
-      throw new OperatorCallWorkflowError(
-        'All five answers must be operator-reviewed before recording the confirmation call.',
-        'validation_error',
-      );
-    }
+  if (!fiveAnswersReadyForSetupCall(doc)) {
+    throw new OperatorCallWorkflowError(
+      'All five answers must be operator-reviewed before recording the confirmation call.',
+      'validation_error',
+    );
   }
 
   if (body.phone != null && String(body.phone).trim()) {

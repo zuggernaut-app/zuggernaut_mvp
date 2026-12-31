@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactElement } from 'react'
-import { Link, Navigate } from 'react-router-dom'
+import { type FormEvent, useEffect, useState, type ReactElement } from 'react'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { ApiError } from '../api/client'
 import { pollBusinessSetupTrackingTest } from '../api/businessSetup'
 import { listBusinessContexts } from '../api/businessContexts'
 import { fetchIntegrationStatus } from '../api/integrations'
@@ -9,7 +10,22 @@ import { PageLayout } from '../components/layout/PageLayout'
 import { InlineLoading } from '../components/feedback/InlineLoading'
 import { useAuth } from '../hooks/useAuth'
 import { useOnboardingState } from '../hooks/useOnboardingState'
-import { isQuestionsComplete, isSignupComplete, resolveOnboardingPath } from '../lib/onboardingRouting'
+import { GUEST_HANDOFF_NOTICE_KEY, GUEST_START_RESUME_KEY } from './StartFlowPage'
+import { GUEST_PREVIEW_NOTICE_KEY } from './SignupWebsitePage'
+import {
+  hasSavedWebsite,
+  isGuestCampaignHomeReady,
+  isQuestionsComplete,
+  isSignupComplete,
+  resolveOnboardingPath,
+  shouldLoadLeadCampaignDashboard,
+} from '../lib/onboardingRouting'
+import {
+  confirmLeadCampaignBudget,
+  enableLeadCampaignSlot,
+  type LeadCampaignSlotName,
+  type StartGateEvaluateHandoff,
+} from '../api/leadCampaigns'
 import { buildSetupProgressItems } from '../lib/setupProgressUi'
 import type { BusinessContextDto } from '../types/api'
 import type { IntegrationConnectionStatusDto } from '../api/integrations'
@@ -60,8 +76,18 @@ function resolveActiveBusinessContext(
   return null
 }
 
+function normalizeStartWebsiteUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://${trimmed}`
+}
+
 export function HomePage(): ReactElement {
   const { user, loading } = useAuth()
+  const navigate = useNavigate()
+  const [websiteUrl, setWebsiteUrl] = useState('')
+  const [websiteError, setWebsiteError] = useState<string | null>(null)
   const { snapshot, setBusinessId } = useOnboardingState()
   const [contextLoading, setContextLoading] = useState(false)
   const [activeContext, setActiveContext] = useState<BusinessContextDto | null | undefined>(
@@ -75,6 +101,27 @@ export function HomePage(): ReactElement {
   const [trackingTestResult, setTrackingTestResult] = useState<Record<string, string> | null>(
     null,
   )
+  const [handoffNotice, setHandoffNotice] = useState<string | null>(null)
+  const [previewNotice, setPreviewNotice] = useState<string | null>(null)
+  const [startHandoffBusy, setStartHandoffBusy] = useState(false)
+  const [startHandoffError, setStartHandoffError] = useState<string | null>(null)
+
+  useEffect(() => {
+    try {
+      const stored = sessionStorage.getItem(GUEST_HANDOFF_NOTICE_KEY)
+      if (stored) {
+        setHandoffNotice(stored)
+        sessionStorage.removeItem(GUEST_HANDOFF_NOTICE_KEY)
+      }
+      const previewStored = sessionStorage.getItem(GUEST_PREVIEW_NOTICE_KEY)
+      if (previewStored) {
+        setPreviewNotice(previewStored)
+        sessionStorage.removeItem(GUEST_PREVIEW_NOTICE_KEY)
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [user])
 
   useEffect(() => {
     if (!user) {
@@ -100,7 +147,7 @@ export function HomePage(): ReactElement {
         if (!cancelled) {
           if (resolved) setBusinessId(resolved.businessId)
           setActiveContext(resolved)
-          if (isQuestionsComplete(resolved)) {
+          if (shouldLoadLeadCampaignDashboard(resolved)) {
             try {
               const [dashboard, integrationStatus, trackingPoll] = await Promise.all([
                 getLeadCampaignDashboard(resolved!.businessId),
@@ -109,7 +156,8 @@ export function HomePage(): ReactElement {
               ])
               const anySlot =
                 dashboard.slots.recommended != null || dashboard.slots.alternative != null
-              setHasLeadCampaigns(anySlot)
+              const hasPlanBuild = dashboard.marketingAiPlanBuild != null
+              setHasLeadCampaigns(anySlot || hasPlanBuild)
               setConnections(integrationStatus.connections)
               setTrackingTestResult(trackingPoll?.goals ?? null)
             } catch {
@@ -150,20 +198,109 @@ export function HomePage(): ReactElement {
     )
   }
 
+  function guestLoginLinkState(): {
+    guestSessionToken?: string
+    termsAccepted?: boolean
+    from: string
+  } {
+    try {
+      const raw = localStorage.getItem(GUEST_START_RESUME_KEY)
+      if (!raw) return { from: '/login' }
+      const parsed = JSON.parse(raw) as { sessionToken?: string }
+      if (!parsed?.sessionToken) return { from: '/login' }
+      return { from: '/login', guestSessionToken: parsed.sessionToken }
+    } catch {
+      return { from: '/login' }
+    }
+  }
+
+  async function onStartGateHandoff(handoff: StartGateEvaluateHandoff): Promise<void> {
+    if (!activeContext?.businessId || !handoff.startAllowed) return
+    setStartHandoffBusy(true)
+    setStartHandoffError(null)
+    try {
+      for (const slot of ['recommended', 'alternative'] as LeadCampaignSlotName[]) {
+        const micros = handoff.proposedBudgetMicrosBySlot?.[slot]
+        if (typeof micros === 'number' && micros > 0) {
+          await confirmLeadCampaignBudget(activeContext.businessId, slot, micros)
+        }
+      }
+      for (const row of handoff.slots) {
+        await enableLeadCampaignSlot(activeContext.businessId, row.slot)
+      }
+      window.location.reload()
+    } catch (err) {
+      if (err instanceof ApiError) setStartHandoffError(err.message)
+      else setStartHandoffError('Could not continue the start flow.')
+    } finally {
+      setStartHandoffBusy(false)
+    }
+  }
+
+  function signedInNotices(): ReactElement | null {
+    if (!handoffNotice && !previewNotice) return null
+    return (
+      <>
+        {previewNotice ? (
+          <p role="status" className="alert alert-info" style={{ marginBottom: '1rem' }}>
+            {previewNotice}
+          </p>
+        ) : null}
+        {handoffNotice ? (
+          <p role="status" className="alert alert-info" style={{ marginBottom: '1rem' }}>
+            {handoffNotice}
+          </p>
+        ) : null}
+      </>
+    )
+  }
+
   if (!user) {
+    const loginState = guestLoginLinkState()
+    function onWebsiteSubmit(e: FormEvent): void {
+      e.preventDefault()
+      const normalized = normalizeStartWebsiteUrl(websiteUrl)
+      if (!normalized) {
+        setWebsiteError('Enter your business website link.')
+        return
+      }
+      setWebsiteError(null)
+      navigate(`/start?url=${encodeURIComponent(normalized)}`)
+    }
+
     return (
       <PageLayout
-        title="Welcome"
-        lead="Tell us about your business. We'll set up Google Ads for you."
+        title="Paste your business website"
+        lead="We'll read your site and show you a starter ad plan before you join."
       >
-        <div className="actions" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
-          <Link className="btn btn-primary" to="/register">
-            Start — register
-          </Link>
-          <Link className="btn btn-secondary" to="/login">
-            Log in
-          </Link>
-        </div>
+        {websiteError ? (
+          <p role="alert" style={{ color: 'var(--color-danger, #b91c1c)', margin: '0 0 1rem' }}>
+            {websiteError}
+          </p>
+        ) : null}
+        <form className="form" style={{ maxWidth: '28rem' }} onSubmit={onWebsiteSubmit}>
+          <div className="field">
+            <label htmlFor="home-website-url">Website link</label>
+            <input
+              id="home-website-url"
+              type="text"
+              inputMode="url"
+              autoComplete="url"
+              placeholder="www.yourbusiness.com"
+              value={websiteUrl}
+              onChange={(e) => setWebsiteUrl(e.target.value)}
+              required
+            />
+          </div>
+          <div className="actions">
+            <button type="submit" className="btn btn-primary">
+              Continue
+            </button>
+            <Link className="btn btn-secondary" to="/login" state={loginState}>
+              Log in
+            </Link>
+          </div>
+        </form>
       </PageLayout>
     )
   }
@@ -173,26 +310,44 @@ export function HomePage(): ReactElement {
     return <Navigate to={onboardingPath} replace />
   }
 
-  if (activeContext && isQuestionsComplete(activeContext) && hasLeadCampaigns) {
+  if (
+    activeContext &&
+    shouldLoadLeadCampaignDashboard(activeContext) &&
+    hasLeadCampaigns
+  ) {
     return (
       <PageLayout
         title={activeContext.businessName ?? 'Your campaigns'}
         lead="Monitor your lead campaigns."
       >
-        <LeadCampaignDashboard businessId={activeContext.businessId} />
+        {signedInNotices()}
+        {startHandoffError ? (
+          <p role="alert" style={{ color: 'var(--color-danger, #b91c1c)' }}>
+            {startHandoffError}
+          </p>
+        ) : null}
+        <LeadCampaignDashboard
+          businessId={activeContext.businessId}
+          onStartGateHandoff={(handoff) => void onStartGateHandoff(handoff)}
+          startHandoffBusy={startHandoffBusy}
+        />
       </PageLayout>
     )
   }
 
   if (
     activeContext &&
-    (isQuestionsComplete(activeContext) || isSignupComplete(activeContext))
+    (shouldLoadLeadCampaignDashboard(activeContext) ||
+      isSignupComplete(activeContext))
   ) {
+    const postCallReady = isGuestCampaignHomeReady(activeContext)
     const questionsDone = isQuestionsComplete(activeContext)
     const progress = questionsDone
       ? buildSetupProgressItems(activeContext, connections, trackingTestResult)
       : []
-    const signupThankYou = isSignupComplete(activeContext) && !questionsDone
+    const signupThankYou = isSignupComplete(activeContext) && !postCallReady && !questionsDone
+    const waitingOnYou = isSignupComplete(activeContext) && !hasSavedWebsite(activeContext)
+    const workingOnIt = isSignupComplete(activeContext) && !waitingOnYou && !postCallReady
     return (
       <PageLayout
         title="Thank you"
@@ -202,19 +357,25 @@ export function HomePage(): ReactElement {
             : "We'll call you to take this forward."
         }
       >
+        {signedInNotices()}
+        {waitingOnYou ? (
+          <p style={{ margin: '0 0 1rem', color: 'var(--color-muted)' }}>
+            <strong>Waiting on you</strong> — finish the steps we need from you.
+          </p>
+        ) : null}
+        {workingOnIt ? (
+          <p style={{ margin: '0 0 1rem', color: 'var(--color-muted)' }}>
+            <strong>We&apos;re working on it</strong> — our team is preparing your setup.
+          </p>
+        ) : null}
         {signupThankYou ? (
           <>
             <p style={{ margin: '0 0 1rem', color: 'var(--color-muted)' }}>
               Plan for about 30 minutes on the call.
             </p>
-            {typeof activeContext.websiteUrl === 'string' && activeContext.websiteUrl.trim()
-              ? (
-                <p style={{ margin: '0 0 1rem', color: 'var(--color-muted)' }}>
-                  Have your website open and the person who can change your website code on the call
-                  or reachable.
-                </p>
-                )
-              : null}
+            <p style={{ margin: '0 0 1rem', color: 'var(--color-muted)' }}>
+              Your business website and the phone you want customers to reach you on.
+            </p>
             <p style={{ margin: '0 0 1rem', fontSize: '0.95rem' }}>
               <Link to="/signup/business-details">Edit your business details</Link>
             </p>

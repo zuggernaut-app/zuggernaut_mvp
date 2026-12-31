@@ -14,6 +14,10 @@ export type GrossProfitStatus = 'known' | 'not_sure'
 
 export type NextBuyerStep = 'call_back' | 'quote' | 'visit' | 'booking' | 'not_sure'
 
+export type IntakeFieldSource = 'customer' | 'ai_guess' | 'operator' | string
+
+export type IntakeFieldSources = Record<string, IntakeFieldSource>
+
 export type OperatorCallBusinessAnswersPayload = {
   services?: FormDataEntryValue | string | string[]
   serviceAreas?: FormDataEntryValue | string | string[]
@@ -42,6 +46,8 @@ export type OperatorCallContext = {
   websiteUrl: string | null
   services: string[]
   serviceAreas: string[]
+  previewCities: string[]
+  intakeFieldSources: IntakeFieldSources
   whoBuysToday: string | null
   howBuyersContact: string | null
   orderValueHint: string | null

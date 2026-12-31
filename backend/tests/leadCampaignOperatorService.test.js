@@ -268,6 +268,46 @@ describe('leadCampaignOperatorService', () => {
     });
   });
 
+  it('saveCallBusinessAnswers marks edited intake fields operator', async () => {
+    const { bc } = await seedBusiness({
+      intakeFieldSources: { services: 'customer', whoBuysToday: 'ai_guess' },
+    });
+    await saveCallBusinessAnswers(bc.businessId, {
+      services: ['Drain cleaning'],
+      whoBuysToday: 'Homeowners',
+      serviceAreas: ['Austin, TX'],
+      howBuyersContact: 'call',
+      orderValueHint: '400',
+      weeklyCapacity: 4,
+      nextBuyerStep: 'quote',
+    });
+
+    const refreshed = await BusinessContext.findOne({ businessId: bc.businessId }).lean();
+    expect(refreshed.intakeFieldSources.services).toBe('operator');
+    expect(refreshed.intakeFieldSources.whoBuysToday).toBe('operator');
+    expect(refreshed.intakeFieldSources.serviceAreas).toBe('operator');
+    expect(refreshed.intakeFieldSources.howBuyersContact).toBe('operator');
+    expect(refreshed.intakeFieldSources.orderValueHint).toBe('operator');
+  });
+
+  it('allows confirmation after call business answers without workspace five-answer save', async () => {
+    const { bc } = await seedBusiness({ intakeFieldSources: {} });
+    await saveCallBusinessAnswers(bc.businessId, {
+      services: ['Plumbing'],
+      whoBuysToday: 'Homeowners',
+      serviceAreas: ['Austin, TX'],
+      howBuyersContact: 'call',
+      orderValueHint: '500',
+      businessHours: '9–5',
+      weeklyCapacity: 4,
+      nextBuyerStep: 'quote',
+    });
+
+    await recordSetupCallConfirmation(bc.businessId, { orderValueHint: '500' });
+    const refreshed = await BusinessContext.findOne({ businessId: bc.businessId }).lean();
+    expect(refreshed.setupCallConfirmedAt).toBeTruthy();
+  });
+
   it('allows confirmation with not_sure capacity and next step', async () => {
     const { bc } = await seedBusiness();
     await operatorReviewFive(bc);

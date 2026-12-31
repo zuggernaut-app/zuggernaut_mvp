@@ -94,12 +94,14 @@ export function AdminSetupCallSection({
     )
   }
 
-  if (!fiveAnswersOperatorReviewed(businessContext.intakeFieldSources)) {
+  const callAnswersReviewed = fiveAnswersOperatorReviewed(businessContext.intakeFieldSources)
+  if (!callAnswersReviewed) {
     return (
       <section style={{ marginTop: '1.5rem' }}>
         <h2>Confirmation call</h2>
         <p style={{ color: 'var(--color-muted)', marginTop: 0 }}>
-          Complete the five-answer review above before recording the confirmation call.
+          Save the five business answers on the operator call (or complete the workspace review)
+          before recording the confirmation call.
         </p>
       </section>
     )

@@ -348,10 +348,8 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
   const businessId = await assertCampaignAccess(userId, businessIdRaw);
   const { ceiling, floor, currency } = await resolvePlanCeilingMicros(businessId);
   const BusinessContext = mongoose.model('BusinessContext');
-  const bc = await BusinessContext.findOne({ businessId }).select('orderValueHint').lean();
-  const orderValueCap = parseOrderValueCapFromHint(bc?.orderValueHint);
-  const recommendedBudgetLabel = orderValueCap != null ? String(orderValueCap) : null;
-  let recommendedBudgetMicros = floor;
+  let recommendedBudgetLabel = null;
+  let recommendedBudgetMicros = null;
   await refreshTrackingStatusForBusiness(businessId);
   const set = await getLeadCampaignSet(businessId);
   const subscriptionStatus = await getSubscriptionStatusForBusinessOwner(businessId);
@@ -499,6 +497,10 @@ async function getLeadCampaignDashboard(userId, businessIdRaw) {
       };
     }
     const recMicros = fresh.plan?.recommended?.recommendationMicros;
+    const recDisplay = fresh.plan?.recommended?.recommendationDisplayAmount;
+    if (typeof recDisplay === 'string' && recDisplay.trim()) {
+      recommendedBudgetLabel = recDisplay.trim();
+    }
     if (Number.isFinite(recMicros)) {
       recommendedBudgetMicros = recMicros;
     }
@@ -600,14 +602,31 @@ async function enableCampaignSlotForBusiness(userId, businessIdRaw, slot) {
     throw new AdsCampaignManagementError('Invalid slot.', 'validation_error');
   }
 
-  const businessId = await assertCampaignAccess(userId, businessIdRaw);
+  if (!businessIdRaw || !mongoose.Types.ObjectId.isValid(businessIdRaw)) {
+    throw new AdsCampaignManagementError('businessId is required and must be valid.', 'validation_error');
+  }
 
   const isAdmin = await isPlatformAdminUser(userId);
-  if (!isAdmin) {
-    throw new AdsCampaignManagementError(
-      'Only operators can start campaigns.',
-      'ADS_CAMPAIGN_FORBIDDEN'
-    );
+  /** @type {import('mongoose').Types.ObjectId} */
+  let businessId;
+  if (isAdmin) {
+    businessId = await assertCampaignAccess(userId, businessIdRaw);
+  } else {
+    businessId = new mongoose.Types.ObjectId(businessIdRaw);
+    const bcOwner = await BusinessContext.findOne({ businessId }).select('userId').lean();
+    if (!bcOwner) {
+      throw new AdsCampaignManagementError(
+        'Business context not found for this user',
+        'ADS_CAMPAIGN_BUSINESS_NOT_FOUND'
+      );
+    }
+    const ownerId = bcOwner.userId ? String(bcOwner.userId) : null;
+    if (!ownerId || String(userId) !== ownerId) {
+      throw new AdsCampaignManagementError(
+        'Only the business owner can start campaigns.',
+        'ADS_CAMPAIGN_FORBIDDEN'
+      );
+    }
   }
 
   await ensureSlotBuiltFromLatestFacts(businessId, slot);

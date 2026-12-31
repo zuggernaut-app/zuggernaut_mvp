@@ -1,6 +1,10 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import type { GuestHandoffDto } from '../api/auth'
+import { GUEST_PREVIEW_NOTICE_KEY } from './SignupWebsitePage'
+
+export const GUEST_HANDOFF_NOTICE_KEY = 'zuggernaut_guest_handoff_notice'
 import { ApiError } from '../api/client'
 import {
   createGuestStartSession,
@@ -22,11 +26,102 @@ import {
   validateSignupRegisterForm,
 } from '../utils/validation'
 
-const SESSION_KEY = 'zuggernaut_guest_start_token'
+export const GUEST_START_RESUME_KEY = 'zuggernaut_guest_start_resume'
+const RESUME_KEY = GUEST_START_RESUME_KEY
+const LEGACY_SESSION_KEY = 'zuggernaut_guest_start_token'
+const GUEST_SESSION_TTL_MS = 48 * 60 * 60 * 1000
 const GUEST_START_FAIL =
   "We couldn't start reading that site. Try again in a moment."
+const COLLECT_CONTINUE_MS = 20_000
+const COLLECT_STOP_POLL_MS = 60_000
 
 type Step = 'url' | 'collecting' | 'snapshot' | 'campaign' | 'account'
+
+type GuestResumeState = {
+  sessionToken: string
+  websiteUrl: string
+  expiresAt: number
+  step: Step
+  businessName: string
+  primaryOffer: string
+  serviceArea: string
+  howBuyersContact: string | null
+  orderValueHint: string
+  jobPriceSkipped: boolean
+}
+
+export function normalizeUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  try {
+    const parsed = new URL(withScheme)
+    parsed.hostname = parsed.hostname.toLowerCase()
+    return parsed.href
+  } catch {
+    return withScheme
+  }
+}
+
+export function normalizeGuestResumeUrl(a: string, b: string): boolean {
+  return normalizeUrl(a) === normalizeUrl(b)
+}
+
+export function clearGuestStartResume(): void {
+  clearGuestResume()
+}
+
+function strFromUnknown(v: unknown): string {
+  if (typeof v === 'string' && v.trim()) return v.trim()
+  if (Array.isArray(v) && v[0]) return String(v[0]).trim()
+  return ''
+}
+
+export function mapSuggestedToForm(suggested: Record<string, unknown> | null): ClientSnapshot {
+  if (!suggested) return {}
+  const how = strFromUnknown(suggested.howBuyersContact)
+  const price = strFromUnknown(suggested.orderValueHint)
+  return {
+    businessName: strFromUnknown(suggested.businessName),
+    primaryOffer: strFromUnknown(suggested.services),
+    serviceArea: strFromUnknown(suggested.serviceAreas),
+    ...(how ? { howBuyersContact: how } : {}),
+    ...(price ? { orderValueHint: price } : {}),
+  }
+}
+
+export function shouldShowGuestSiteReadWarning(
+  suggested: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!suggested || typeof suggested !== 'object') return false
+  if (suggested.manualFallback === true) return true
+  const form = mapSuggestedToForm(suggested)
+  const hasName = Boolean(form.businessName?.trim())
+  const hasService = Boolean(form.primaryOffer?.trim())
+  const hasCity = Boolean(form.serviceArea?.trim())
+  return !hasName && !hasService && !hasCity
+}
+
+function readResume(): GuestResumeState | null {
+  try {
+    const raw = localStorage.getItem(RESUME_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as GuestResumeState
+    if (!parsed?.sessionToken || !parsed.expiresAt) return null
+    if (parsed.expiresAt <= Date.now()) {
+      localStorage.removeItem(RESUME_KEY)
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function clearGuestResume(): void {
+  localStorage.removeItem(RESUME_KEY)
+  sessionStorage.removeItem(LEGACY_SESSION_KEY)
+}
 
 function guestStartFailureMessage(err: unknown): string {
   if (err instanceof ApiError) {
@@ -41,26 +136,12 @@ function guestStartFailureMessage(err: unknown): string {
   return GUEST_START_FAIL
 }
 
-function normalizeUrl(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  return `https://${trimmed}`
-}
-
-function strFromUnknown(v: unknown): string {
-  if (typeof v === 'string' && v.trim()) return v.trim()
-  if (Array.isArray(v) && v[0]) return String(v[0]).trim()
-  return ''
-}
-
-function mapSuggestedToForm(suggested: Record<string, unknown> | null): ClientSnapshot {
-  if (!suggested) return {}
-  return {
-    businessName: strFromUnknown(suggested.businessName),
-    primaryOffer: strFromUnknown(suggested.services),
-    serviceArea: strFromUnknown(suggested.serviceAreas),
-    howBuyersContact: strFromUnknown(suggested.howBuyersContact) || 'call',
+function siteDisplayName(websiteUrl: string | undefined): string {
+  if (!websiteUrl) return ''
+  try {
+    return new URL(websiteUrl).hostname.replace(/^www\./, '')
+  } catch {
+    return websiteUrl
   }
 }
 
@@ -78,19 +159,21 @@ export function StartFlowPage(): ReactElement {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const bootstrapKeyRef = useRef<string | null>(null)
-  const { register, user } = useAuth()
+  const { register, user, loading: authLoading } = useAuth()
   const { setBusinessId } = useOnboardingState()
 
-  const [step, setStep] = useState<Step>('collecting')
+  const [step, setStep] = useState<Step>('url')
   const [session, setSession] = useState<GuestStartSessionDto | null>(null)
   const [urlInput, setUrlInput] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [collectingCanContinue, setCollectingCanContinue] = useState(false)
+  const [collectingPollingStopped, setCollectingPollingStopped] = useState(false)
 
   const [businessName, setBusinessName] = useState('')
   const [primaryOffer, setPrimaryOffer] = useState('')
   const [serviceArea, setServiceArea] = useState('')
-  const [howBuyersContact, setHowBuyersContact] = useState('call')
+  const [howBuyersContact, setHowBuyersContact] = useState<string | null>(null)
   const [orderValueHint, setOrderValueHint] = useState('')
   const [jobPriceSkipped, setJobPriceSkipped] = useState(false)
 
@@ -98,8 +181,10 @@ export function StartFlowPage(): ReactElement {
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [termsAccepted, setTermsAccepted] = useState(false)
 
   const urlParam = searchParams.get('url') ?? ''
+  const resumeExpiresAtRef = useRef<number>(Date.now() + GUEST_SESSION_TTL_MS)
 
   const applyFormFromSession = useCallback((s: GuestStartSessionDto) => {
     const fromClient =
@@ -110,15 +195,64 @@ export function StartFlowPage(): ReactElement {
     setBusinessName(fromClient.businessName ?? fromSuggested.businessName ?? '')
     setPrimaryOffer(fromClient.primaryOffer ?? fromSuggested.primaryOffer ?? '')
     setServiceArea(fromClient.serviceArea ?? fromSuggested.serviceArea ?? '')
-    setHowBuyersContact(
-      fromClient.howBuyersContact ?? fromSuggested.howBuyersContact ?? 'call'
-    )
-    if (fromClient.orderValueHint) setOrderValueHint(fromClient.orderValueHint)
+    const contactFromClient =
+      typeof fromClient.howBuyersContact === 'string' && fromClient.howBuyersContact.trim()
+        ? fromClient.howBuyersContact.trim()
+        : ''
+    const contactFromSuggested = fromSuggested.howBuyersContact?.trim()
+      ? fromSuggested.howBuyersContact.trim()
+      : ''
+    setHowBuyersContact(contactFromClient || contactFromSuggested || null)
+    if (fromClient.orderValueHint) {
+      setOrderValueHint(fromClient.orderValueHint)
+    } else if (fromSuggested.orderValueHint) {
+      setOrderValueHint(fromSuggested.orderValueHint)
+    }
     if (fromClient.jobPriceSkipped) setJobPriceSkipped(true)
   }, [])
 
+  const applyResumeForm = useCallback((resume: GuestResumeState) => {
+    setBusinessName(resume.businessName)
+    setPrimaryOffer(resume.primaryOffer)
+    setServiceArea(resume.serviceArea)
+    setHowBuyersContact(resume.howBuyersContact)
+    setOrderValueHint(resume.orderValueHint)
+    setJobPriceSkipped(resume.jobPriceSkipped)
+  }, [])
+
+  const persistResume = useCallback(
+    (overrides?: Partial<GuestResumeState>) => {
+      if (!session?.sessionToken) return
+      const payload: GuestResumeState = {
+        sessionToken: session.sessionToken,
+        websiteUrl: session.websiteUrl,
+        expiresAt: resumeExpiresAtRef.current,
+        step,
+        businessName,
+        primaryOffer,
+        serviceArea,
+        howBuyersContact,
+        orderValueHint,
+        jobPriceSkipped,
+        ...overrides,
+      }
+      localStorage.setItem(RESUME_KEY, JSON.stringify(payload))
+    },
+    [
+      session?.sessionToken,
+      session?.websiteUrl,
+      step,
+      businessName,
+      primaryOffer,
+      serviceArea,
+      howBuyersContact,
+      orderValueHint,
+      jobPriceSkipped,
+    ]
+  )
+
   const failGuestStart = useCallback((websiteUrl: string, err: unknown, bootstrapKey?: string) => {
-    sessionStorage.removeItem(SESSION_KEY)
+    clearGuestResume()
     setSession(null)
     if (bootstrapKey) {
       bootstrapKeyRef.current = `failed:${bootstrapKey}`
@@ -130,35 +264,93 @@ export function StartFlowPage(): ReactElement {
     setError(guestStartFailureMessage(err))
   }, [])
 
+  const resetCollectingTimers = useCallback(() => {
+    setCollectingCanContinue(false)
+    setCollectingPollingStopped(false)
+  }, [])
+
+  const goToSnapshotFromCollecting = useCallback(() => {
+    if (session) {
+      applyFormFromSession(session)
+    }
+    setStep('snapshot')
+    persistResume({ step: 'snapshot' })
+  }, [session, applyFormFromSession, persistResume])
+
   const beginSession = useCallback(
     async (websiteUrl: string) => {
       setError(null)
       setBusy(true)
+      resetCollectingTimers()
       try {
         const created = await createGuestStartSession(websiteUrl)
-        sessionStorage.setItem(SESSION_KEY, created.sessionToken)
+        resumeExpiresAtRef.current = Date.now() + GUEST_SESSION_TTL_MS
         bootstrapKeyRef.current = normalizeUrl(websiteUrl)
         setSession(created)
-        setStep(created.ready ? 'snapshot' : 'collecting')
+        const nextStep: Step = created.ready ? 'snapshot' : 'collecting'
+        setStep(nextStep)
         if (created.ready) {
           applyFormFromSession(created)
         }
+        localStorage.setItem(
+          RESUME_KEY,
+          JSON.stringify({
+            sessionToken: created.sessionToken,
+            websiteUrl: created.websiteUrl,
+            expiresAt: resumeExpiresAtRef.current,
+            step: nextStep,
+            businessName: '',
+            primaryOffer: '',
+            serviceArea: '',
+            howBuyersContact: null,
+            orderValueHint: '',
+            jobPriceSkipped: false,
+          } satisfies GuestResumeState)
+        )
+        sessionStorage.removeItem(LEGACY_SESSION_KEY)
       } catch (err) {
         failGuestStart(websiteUrl, err, normalizeUrl(websiteUrl))
       } finally {
         setBusy(false)
       }
     },
-    [applyFormFromSession, failGuestStart]
+    [applyFormFromSession, failGuestStart, resetCollectingTimers]
   )
 
   useEffect(() => {
+    if (authLoading) {
+      return
+    }
     if (user) {
       navigate('/', { replace: true })
       return
     }
 
-    const storedToken = sessionStorage.getItem(SESSION_KEY)
+    const legacyToken = sessionStorage.getItem(LEGACY_SESSION_KEY)
+    if (legacyToken) {
+      sessionStorage.removeItem(LEGACY_SESSION_KEY)
+      const existingResume = readResume()
+      if (!existingResume) {
+        localStorage.setItem(
+          RESUME_KEY,
+          JSON.stringify({
+            sessionToken: legacyToken,
+            websiteUrl: '',
+            expiresAt: Date.now() + GUEST_SESSION_TTL_MS,
+            step: 'collecting',
+            businessName: '',
+            primaryOffer: '',
+            serviceArea: '',
+            howBuyersContact: null,
+            orderValueHint: '',
+            jobPriceSkipped: false,
+          } satisfies GuestResumeState)
+        )
+      }
+    }
+
+    const resume = readResume()
+    const storedToken = resume?.sessionToken
     const normalized = urlParam ? normalizeUrl(urlParam) : ''
     const bootstrapKey = normalized || (storedToken ? `token:${storedToken}` : '')
 
@@ -182,16 +374,35 @@ export function StartFlowPage(): ReactElement {
           try {
             const existing = await getGuestStartSession(storedToken)
             if (cancelled) return
-            const existingUrl = normalizeUrl(existing.websiteUrl)
-            if (!normalized || existingUrl === normalized) {
+            if (!normalized || normalizeGuestResumeUrl(existing.websiteUrl, normalized)) {
               bootstrapKeyRef.current = normalized || `token:${storedToken}`
+              resumeExpiresAtRef.current =
+                resume?.expiresAt ?? Date.now() + GUEST_SESSION_TTL_MS
               setSession(existing)
-              setStep(existing.ready ? 'snapshot' : 'collecting')
-              if (existing.ready) applyFormFromSession(existing)
+
+              const resumeStep = resume?.step
+              const canRestoreStep =
+                resumeStep &&
+                resume.sessionToken === existing.sessionToken &&
+                (resumeStep === 'snapshot' ||
+                  resumeStep === 'campaign' ||
+                  resumeStep === 'account' ||
+                  (resumeStep === 'collecting' && !existing.ready))
+
+              if (canRestoreStep) {
+                setStep(resumeStep)
+                applyResumeForm(resume)
+              } else if (existing.ready) {
+                setStep('snapshot')
+                applyFormFromSession(existing)
+              } else {
+                resetCollectingTimers()
+                setStep('collecting')
+              }
               return
             }
           } catch (err) {
-            sessionStorage.removeItem(SESSION_KEY)
+            clearGuestResume()
             if (!normalized) {
               if (!cancelled) failGuestStart('', err, bootstrapKey)
               return
@@ -212,32 +423,49 @@ export function StartFlowPage(): ReactElement {
     return () => {
       cancelled = true
     }
-  }, [user, navigate, urlParam, beginSession, applyFormFromSession, failGuestStart])
+  }, [
+    authLoading,
+    user,
+    navigate,
+    urlParam,
+    beginSession,
+    applyFormFromSession,
+    applyResumeForm,
+    failGuestStart,
+    resetCollectingTimers,
+  ])
 
   useEffect(() => {
     if (step !== 'collecting' || !session?.sessionToken) return
     if (session.ready) {
       applyFormFromSession(session)
       setStep('snapshot')
+      persistResume({ step: 'snapshot' })
       return
     }
 
     const token = session.sessionToken
     const websiteUrl = session.websiteUrl
     let pollFailures = 0
+    let gotResponse = false
+
     const id = window.setInterval(() => {
+      if (collectingPollingStopped) return
       void (async () => {
         try {
           const next = await getGuestStartSession(token)
+          gotResponse = true
           pollFailures = 0
           setSession(next)
           if (next.ready) {
+            window.clearInterval(id)
             applyFormFromSession(next)
             setStep('snapshot')
+            persistResume({ step: 'snapshot' })
           }
         } catch (err) {
           pollFailures += 1
-          if (pollFailures >= 2) {
+          if (!gotResponse && pollFailures >= 2) {
             window.clearInterval(id)
             failGuestStart(websiteUrl, err, normalizeUrl(websiteUrl))
           }
@@ -246,26 +474,47 @@ export function StartFlowPage(): ReactElement {
     }, 2500)
 
     return () => window.clearInterval(id)
-  }, [step, session?.sessionToken, session?.ready, session?.websiteUrl, applyFormFromSession, failGuestStart])
+  }, [
+    step,
+    session?.sessionToken,
+    session?.ready,
+    session?.websiteUrl,
+    collectingPollingStopped,
+    applyFormFromSession,
+    failGuestStart,
+    persistResume,
+  ])
+
+  useEffect(() => {
+    if (step !== 'collecting') return
+    setCollectingCanContinue(false)
+    setCollectingPollingStopped(false)
+    const continueTimer = window.setTimeout(() => setCollectingCanContinue(true), COLLECT_CONTINUE_MS)
+    const stopPollTimer = window.setTimeout(() => setCollectingPollingStopped(true), COLLECT_STOP_POLL_MS)
+    return () => {
+      window.clearTimeout(continueTimer)
+      window.clearTimeout(stopPollTimer)
+    }
+  }, [step])
+
+  useEffect(() => {
+    if (!session?.sessionToken) return
+    persistResume()
+  }, [session?.sessionToken, persistResume])
 
   const clientSnapshot = useMemo((): ClientSnapshot => {
-    return {
+    const snap: ClientSnapshot = {
       businessName,
       primaryOffer,
       serviceArea,
-      howBuyersContact,
       orderValueHint: jobPriceSkipped ? undefined : orderValueHint || undefined,
       jobPriceSkipped,
     }
+    if (howBuyersContact) {
+      snap.howBuyersContact = howBuyersContact
+    }
+    return snap
   }, [businessName, primaryOffer, serviceArea, howBuyersContact, orderValueHint, jobPriceSkipped])
-
-  const dailyBudgetLine = useMemo(() => {
-    if (jobPriceSkipped || !orderValueHint) return null
-    const n = parseInt(orderValueHint, 10)
-    if (!Number.isFinite(n) || n <= 0) return null
-    const daily = n >= 350 ? 42 : Math.max(10, Math.round(n * 0.12))
-    return `about $${daily}/day`
-  }, [jobPriceSkipped, orderValueHint])
 
   async function onUrlSubmit(e: FormEvent): Promise<void> {
     e.preventDefault()
@@ -285,12 +534,41 @@ export function StartFlowPage(): ReactElement {
     try {
       await saveGuestStartSnapshot(session.sessionToken, clientSnapshot)
       setStep('campaign')
+      persistResume({ step: 'campaign' })
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
       else setError('Could not save your answers.')
     } finally {
       setBusy(false)
     }
+  }
+
+  function navigateAfterGuestAuth(guestHandoff?: GuestHandoffDto): void {
+    if (guestHandoff?.status === 'preview_expired') {
+      sessionStorage.setItem(
+        GUEST_PREVIEW_NOTICE_KEY,
+        'Your preview has expired. Enter your business website to continue.',
+      )
+      navigate('/signup/website', { replace: true })
+      return
+    }
+    if (guestHandoff?.status === 'preview_not_used') {
+      sessionStorage.setItem(
+        GUEST_HANDOFF_NOTICE_KEY,
+        'Your new preview was not used. We kept your existing business details.',
+      )
+    }
+    navigate('/', { replace: true })
+  }
+
+  if (authLoading) {
+    return (
+      <MarketingShell heroBackground>
+        <div className={styles.collectCenter}>
+          <InlineLoading label="Loading…" />
+        </div>
+      </MarketingShell>
+    )
   }
 
   async function onAccountSubmit(e: FormEvent): Promise<void> {
@@ -303,6 +581,7 @@ export function StartFlowPage(): ReactElement {
       websiteUrl: session.websiteUrl,
       password,
       confirmPassword,
+      termsAccepted,
     })
     if (!form.ok) {
       setError(form.message)
@@ -310,19 +589,26 @@ export function StartFlowPage(): ReactElement {
     }
     setBusy(true)
     try {
-      await saveGuestStartSnapshot(session.sessionToken, clientSnapshot)
-      const result = await register({
+      try {
+        await saveGuestStartSnapshot(session.sessionToken, clientSnapshot)
+      } catch (snapErr) {
+        if (!(snapErr instanceof ApiError && (snapErr.status === 404 || snapErr.code === 'not_found'))) {
+          throw snapErr
+        }
+      }
+      const { user: registeredUser, guestHandoff } = await register({
         email: form.email,
         password: form.password,
         phone: form.phone,
         websiteUrl: session.websiteUrl,
         guestSessionToken: session.sessionToken,
+        termsAccepted: true,
       })
-      sessionStorage.removeItem(SESSION_KEY)
-      if (result.primaryBusinessId) {
-        setBusinessId(result.primaryBusinessId)
+      clearGuestResume()
+      if (registeredUser.primaryBusinessId) {
+        setBusinessId(registeredUser.primaryBusinessId)
       }
-      navigate('/', { replace: true })
+      navigateAfterGuestAuth(guestHandoff)
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
       else setError('Something went wrong. Try again.')
@@ -343,7 +629,7 @@ export function StartFlowPage(): ReactElement {
               <label htmlFor="start-url">Website link</label>
               <input
                 id="start-url"
-                type="url"
+                type="text"
                 inputMode="url"
                 autoComplete="url"
                 placeholder="www.yourbusiness.com"
@@ -365,33 +651,42 @@ export function StartFlowPage(): ReactElement {
   }
 
   if (step === 'collecting') {
-    const host = session?.websiteUrl
-      ? (() => {
-          try {
-            return new URL(session.websiteUrl).hostname.replace(/^www\./, '')
-          } catch {
-            return session.websiteUrl
-          }
-        })()
-      : ''
+    const siteName = siteDisplayName(session?.websiteUrl)
     return (
       <MarketingShell heroBackground>
         <div className={styles.collectCenter}>
           <Motif />
-          <h1>Collecting Business Intelligence</h1>
-          <p className="lead">{host || 'Reading your website…'}</p>
+          <h1>{siteName || 'Your website'}</h1>
+          <p className="lead">We&apos;re reading your site so we can suggest your ad plan.</p>
           {busy ? <InlineLoading label="Starting…" /> : null}
           <ErrorAlert message={error} />
+          {collectingCanContinue ? (
+            <div className="actions" style={{ marginTop: '1.25rem' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => goToSnapshotFromCollecting()}
+              >
+                Continue
+              </button>
+            </div>
+          ) : null}
         </div>
       </MarketingShell>
     )
   }
 
   if (step === 'snapshot') {
+    const showReadWarning = shouldShowGuestSiteReadWarning(session?.suggested)
     return (
       <MarketingShell progressStep={1} progressTotal={3} progressLabel="Step 1 of 3 — Your business">
         <h1>Does this look right?</h1>
         <p className="lead">We pulled this from your site. Edit anything that&apos;s off.</p>
+        {showReadWarning ? (
+          <p className="lead" role="status">
+            We couldn&apos;t read your site, fill this in.
+          </p>
+        ) : null}
         <ErrorAlert message={error} />
 
         <div className={styles.fieldCard}>
@@ -428,6 +723,7 @@ export function StartFlowPage(): ReactElement {
               <button
                 key={v}
                 type="button"
+                aria-pressed={howBuyersContact === v}
                 className={`${styles.chip} ${howBuyersContact === v ? styles.chipSelected : ''}`}
                 onClick={() => setHowBuyersContact(v)}
               >
@@ -464,11 +760,7 @@ export function StartFlowPage(): ReactElement {
                 </button>
               ))}
             </div>
-          ) : (
-            <p className="lead" style={{ margin: 0, fontSize: '0.9375rem' }}>
-              We won&apos;t show a daily budget until you add a typical job price.
-            </p>
-          )}
+          ) : null}
         </div>
 
         <div className="actions">
@@ -496,16 +788,9 @@ export function StartFlowPage(): ReactElement {
           <strong>People searching each month:</strong> we&apos;ll use Google&apos;s keyword data for your market when
           your plan is saved — this preview does not show exact counts yet.
         </p>
-        {dailyBudgetLine ? (
-          <p className={styles.stat}>
-            <strong>Starting daily ad spend:</strong> {dailyBudgetLine} while Google learns — tuned to your typical
-            job.
-          </p>
-        ) : (
-          <p className={styles.stat}>
-            <strong>Daily ad spend:</strong> add a typical job price to see a starter budget. We won&apos;t guess.
-          </p>
-        )}
+        <p className={styles.stat}>
+          <strong>Daily ad spend:</strong> We&apos;ll recommend your daily budget after the call.
+        </p>
         <p className={styles.stat}>
           <strong>Before anything runs:</strong> a Google Ads expert reviews your ads. Nothing goes live until you
           approve.
@@ -515,7 +800,14 @@ export function StartFlowPage(): ReactElement {
         </p>
 
         <div className="actions">
-          <button type="button" className="btn btn-primary" onClick={() => setStep('account')}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setStep('account')
+              persistResume({ step: 'account' })
+            }}
+          >
             Save plan — create account
           </button>
           <button type="button" className="btn btn-secondary" onClick={() => setStep('snapshot')}>
@@ -573,9 +865,9 @@ export function StartFlowPage(): ReactElement {
             />
           </div>
           <div className="field">
-            <label htmlFor="confirmPassword">Confirm password</label>
+            <label htmlFor="confirm-password">Confirm password</label>
             <input
-              id="confirmPassword"
+              id="confirm-password"
               type="password"
               autoComplete="new-password"
               required
@@ -585,13 +877,42 @@ export function StartFlowPage(): ReactElement {
               onChange={(e) => setConfirmPassword(e.target.value)}
             />
           </div>
+          <div className="field" style={{ flexDirection: 'row', alignItems: 'flex-start', gap: '0.5rem' }}>
+            <input
+              id="start-terms"
+              type="checkbox"
+              checked={termsAccepted}
+              onChange={(e) => setTermsAccepted(e.target.checked)}
+              style={{ marginTop: '0.25rem' }}
+            />
+            <label htmlFor="start-terms" style={{ fontWeight: 400 }}>
+              I agree to the{' '}
+              <Link to="/terms" target="_blank" rel="noopener noreferrer">
+                Zuggernaut terms and conditions
+              </Link>
+            </label>
+          </div>
           <button type="submit" className="btn btn-primary" disabled={busy} style={{ width: '100%' }}>
             {busy ? <InlineLoading label="Creating account…" /> : 'Create account'}
           </button>
         </form>
         <p style={{ textAlign: 'center', marginTop: '1rem', color: 'var(--color-muted)' }}>
           Already have an account?{' '}
-          <Link to={`/login?from=${encodeURIComponent('/start')}`}>Log in</Link>
+          <Link
+            to={`/login?from=${encodeURIComponent('/start')}`}
+            state={{
+              guestSessionToken: session?.sessionToken,
+              termsAccepted,
+            }}
+            onClick={(e) => {
+              if (!termsAccepted) {
+                e.preventDefault()
+                setError('You must accept the terms to continue.')
+              }
+            }}
+          >
+            Log in
+          </Link>
         </p>
       </div>
     </MarketingShell>

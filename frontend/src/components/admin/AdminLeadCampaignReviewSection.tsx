@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactElement } from 're
 import { ApiError } from '../../api/client'
 import {
   adminAcceptMarketingAiPlan,
+  adminApproveCampaignSlot,
   adminGetLeadCampaignWorkspace,
   adminGetMarketingAiPlanBuild,
   adminGetMarketingAiPlanReview,
@@ -656,6 +657,20 @@ export function AdminLeadCampaignReviewSection({
               </div>
 
               <div className="cluster" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                {slot.reviewStatus !== 'approved' && slot.reviewStatus !== 'retired' ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(
+                        () => adminApproveCampaignSlot(businessId, name),
+                        `${name} campaign approved.`,
+                      )
+                    }
+                  >
+                    Approve slot
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   disabled={busy}

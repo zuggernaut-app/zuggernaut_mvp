@@ -111,6 +111,7 @@ export interface BusinessContextDto {
   industry: string | null
   services: string[]
   serviceAreas: string[]
+  previewCities?: string[]
   contactMethods: unknown
   audienceSignals: unknown
   goals: unknown
