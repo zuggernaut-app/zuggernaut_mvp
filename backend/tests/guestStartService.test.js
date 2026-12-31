@@ -66,12 +66,23 @@ describe('guest preview suggestion helpers', () => {
     expect(isValidGuestPreviewCity('Los Angeles County')).toBe(true);
   });
 
+  it('rejects customer types as confirm cities', () => {
+    expect(isValidGuestPreviewCity('Salons')).toBe(false);
+    expect(isValidGuestPreviewCity('Spas')).toBe(false);
+    expect(isValidGuestPreviewCity('Aesthetic Clinics')).toBe(false);
+  });
+
+  it('rejects a city that matches the suggested service', () => {
+    expect(isValidGuestPreviewCity('Drain cleaning', ['Drain cleaning'])).toBe(false);
+  });
+
   it('stores several valid places after filtering', () => {
     const areas = filterValidGuestPreviewCities([
       'Austin, TX',
       'Round Rock, TX',
       'IT consultancy, customer onboarding, implementations',
       'Los Angeles County',
+      'Salons',
     ]);
     expect(areas).toEqual(['Austin, TX', 'Round Rock, TX', 'Los Angeles County']);
   });
@@ -107,6 +118,28 @@ describe('guest preview suggestion helpers', () => {
 
   it('ignores hourly quotes for job price bands', () => {
     expect(parseJobPriceBandFromCorpus('$95 per hour for service calls')).toBe('');
+  });
+
+  it('ignores software and plan prices for job price bands', () => {
+    expect(parseJobPriceBandFromCorpus('Plans start at $99 per month.')).toBe('');
+    expect(parseJobPriceBandFromCorpus('Salon software pricing from $150.')).toBe('');
+  });
+
+  it('merge drops customer-type service areas', () => {
+    const merged = mergeGuestModelPasses(
+      {
+        businessName: 'MioSalon',
+        services: ['Salon Management Software'],
+        serviceAreas: ['Salons', 'Spas', 'Aesthetic Clinics'],
+      },
+      {
+        businessName: 'MioSalon',
+        services: ['Salon Management Software'],
+        serviceAreas: ['Salons'],
+      },
+      'MioSalon salon management software for salons spas and aesthetic clinics',
+    );
+    expect(merged.serviceAreas).toEqual([]);
   });
 
   it('merge keeps scrape-backed wording when passes differ only by suffix', () => {

@@ -33,7 +33,7 @@ const SCRAPE_QUALITY = Object.freeze({
   NONE: 'none',
 });
 
-/** Gate for guest confirm city suggestions — substring match on lowercased place text. */
+/** Gate for guest confirm city suggestions — whole-word match on lowercased place text. */
 const GUEST_PREVIEW_CITY_REJECT_WORDS = Object.freeze([
   'consultancy',
   'software',
@@ -49,6 +49,24 @@ const GUEST_PREVIEW_CITY_REJECT_WORDS = Object.freeze([
   'online',
   'solutions',
   'platform',
+  'salon',
+  'salons',
+  'spa',
+  'spas',
+  'clinic',
+  'clinics',
+  'aesthetic',
+  'aesthetics',
+  'customer',
+  'customers',
+  'client',
+  'clients',
+  'business',
+  'businesses',
+  'company',
+  'companies',
+  'industry',
+  'industries',
 ]);
 
 /**
